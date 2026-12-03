@@ -23,7 +23,9 @@ for (const k of m.chunks) {
 }
 ok(bad === 0, `all geometry finite and clipped to its chunk (bad=${bad})`);
 ok(roads > 100, `roads: ${roads}`);
-ok(blds > 100 && real > 50, `buildings: ${blds} (${real} from OSM, ${blds - real} inferred)`);
+ok(blds > 1000 && real > 1000, `buildings: ${blds} (${real} real: official or OSM, ${blds - real} inferred)`);
 for (const n of ['市政路', '文心路一段', '惠中路一段']) ok(names.has(n), `real road present: ${n}`);
+ok(m.stats.officialBuildings > 1000 && m.stats.inferredBuildings === 0, `official footprints used (${m.stats.officialBuildings}), no inferred buildings`);
+ok(m.sources?.[0]?.license?.includes('政府資料開放授權'), 'gov data source + license recorded');
 ok(Math.abs(m.spawn.x) < H && Math.abs(m.spawn.z) < H, 'spawn inside region');
 process.exit(fails ? 1 : 0);

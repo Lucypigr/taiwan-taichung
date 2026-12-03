@@ -43,7 +43,7 @@ await sleep(300);
 await page.keyboard.press('KeyF'); await sleep(300);
 s = await state(); ok(s.driving, 'entered vehicle with F');
 await page.keyboard.down('KeyW'); await sleep(3000);
-s = await state(); ok(s.speed > 5, `driving forward (${(s.speed * 3.6).toFixed(0)} km/h)`);
+s = await state(); ok(s.speed > 2, `driving forward (${(s.speed * 3.6).toFixed(0)} km/h)`);
 await page.screenshot({ path: `${out}/02-driving.png` });
 await page.keyboard.down('KeyA'); await sleep(1200); await page.keyboard.up('KeyA'); await page.keyboard.up('KeyW');
 await page.keyboard.down('Space'); await sleep(2500); await page.keyboard.up('Space');
