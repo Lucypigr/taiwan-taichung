@@ -1,0 +1,20 @@
+html, body { margin: 0; height: 100%; overflow: hidden; background: #9cc3e6; font-family: "Noto Sans TC", "Microsoft JhengHei", "PingFang TC", system-ui, sans-serif; }
+#c { display: block; width: 100vw; height: 100vh; }
+#hud { position: fixed; top: 10px; left: 10px; color: #fff; text-shadow: 0 1px 3px #000; font-size: 14px; pointer-events: none; }
+#loc { font-size: 20px; font-weight: 700; }
+#stats { opacity: .85; font-size: 12px; margin-top: 4px; white-space: pre; }
+#prompt { position: fixed; bottom: 22%; width: 100%; text-align: center; color: #fff; font-size: 18px; text-shadow: 0 1px 4px #000; pointer-events: none; }
+#speed { position: fixed; right: 20px; bottom: 40px; color: #fff; font-size: 34px; font-weight: 700; text-shadow: 0 2px 4px #000; pointer-events: none; }
+#attr { position: fixed; right: 6px; bottom: 4px; font-size: 11px; color: #222; background: rgba(255,255,255,.75); padding: 2px 6px; border-radius: 3px; }
+#attr a { color: #0645ad; }
+#overlay { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(20,30,40,.55); }
+#overlay.hidden { display: none; }
+.card { background: #fff; padding: 24px 32px; border-radius: 10px; max-width: 460px; box-shadow: 0 8px 30px rgba(0,0,0,.3); }
+.card h1 { margin: 0 0 4px; font-size: 26px; }
+.card .sub { margin: 0 0 14px; color: #555; font-size: 14px; }
+.card table { border-collapse: collapse; margin-bottom: 16px; font-size: 14px; }
+.card td { padding: 3px 12px 3px 0; }
+.card td:first-child { font-weight: 700; color: #c33; min-width: 64px; }
+.card button { width: 100%; padding: 10px; font-size: 18px; border: 0; border-radius: 6px; background: #d33; color: #fff; cursor: pointer; }
+.card button:disabled { background: #999; cursor: wait; }
+.card .note { font-size: 11px; color: #777; margin: 12px 0 0; }
