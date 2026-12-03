@@ -1,0 +1,25 @@
+/** Chunk data format produced by scripts/build-map.mjs (coordinates in meters, x=east, z=south). */
+export interface RoadData { t: string; w: number; p: number[]; s?: number; n?: string; o?: 1 }
+export interface AreaData { t: string; p: number[] }
+export interface BuildingData { id: number; h: number; mh?: number; p: number[]; k: string; fe: number; n?: string; g?: 1; s?: string[] }
+export interface ChunkData {
+  roads?: RoadData[];
+  areas?: AreaData[];
+  bld?: BuildingData[];
+  mk?: number[]; // [type, x1, z1, x2, z2]...  type 0 yellow, 1 white dashed, 2 white edge
+  cw?: number[]; // [x, z, ang, width, depth]
+  jn?: number[]; // [x, z, roadR, sidewalkR]
+  tl?: number[]; // [x, z, ang, armLen]
+  lamps?: number[]; // [x, z, ang]
+  trees?: number[]; // [x, z, scale]
+  sc?: number[]; // [x, z, ang, colorIdx]
+  bs?: number[]; // [x, z, ang]
+  rail?: { w: number; p: number[] }[];
+  pil?: number[]; // [x, z, ang]
+}
+export interface Manifest {
+  region: string; name: string; halfSize: number; chunkSize: number; grid: number; chunks: string[];
+  spawn: { x: number; z: number; heading: number };
+  cars: { x: number; z: number; heading: number; color: number }[];
+  attribution: string; stats: Record<string, number>;
+}

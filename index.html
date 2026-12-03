@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>台中七期 3D 開放世界 (MVP)</title>
+  <link rel="stylesheet" href="./src/style.css" />
+</head>
+<body>
+  <canvas id="c"></canvas>
+  <div id="hud">
+    <div id="loc"></div>
+    <div id="stats"></div>
+  </div>
+  <div id="prompt"></div>
+  <div id="speed"></div>
+  <div id="attr"></div>
+  <div id="overlay">
+    <div class="card">
+      <h1>台中七期 · 市政路</h1>
+      <p class="sub">以 OpenStreetMap 真實道路與建築資料生成的 Low-poly 開放世界 (MVP)</p>
+      <table>
+        <tr><td>WASD</td><td>移動 / 駕駛</td></tr>
+        <tr><td>滑鼠</td><td>轉動視角（點擊畫面鎖定游標）</td></tr>
+        <tr><td>Shift</td><td>奔跑</td></tr>
+        <tr><td>空白鍵</td><td>跳躍 / 煞車</td></tr>
+        <tr><td>F</td><td>上下車</td></tr>
+        <tr><td>滾輪</td><td>鏡頭遠近</td></tr>
+        <tr><td>R</td><td>車輛翻覆時扶正</td></tr>
+      </table>
+      <button id="start" disabled>載入中…</button>
+      <p class="note">道路、建築位置與輪廓來自 OSM；缺漏的建築、樓層與外觀細節為程序化推估，並非精確實景還原。</p>
+    </div>
+  </div>
+  <script type="module" src="./src/main.ts"></script>
+</body>
+</html>

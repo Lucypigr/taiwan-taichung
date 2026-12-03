@@ -1,0 +1,587 @@
+// Converts raw OSM JSON (data/raw) into cleaned, projected, chunked map data (public/data/<region>).
+// Data © OpenStreetMap contributors, ODbL 1.0. Inferred buildings are flagged with g:1.
+import { readFileSync, readdirSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
+import { REGION, project } from './region.mjs';
+
+const HALF = REGION.halfSizeM, CS = REGION.chunkSize, N = Math.round((2 * HALF) / CS);
+const OUT = `public/data/${REGION.id}`;
+const r1 = (v) => Math.round(v * 10) / 10;
+const r2 = (v) => Math.round(v * 100) / 100;
+
+// ---------- seeded RNG ----------
+function rng(seed) {
+  let a = seed >>> 0 || 1;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const rand = rng(20240607);
+
+// ---------- load ----------
+const nodes = new Map(), ways = new Map(), rels = new Map();
+for (const f of readdirSync('data/raw').filter((f) => f.startsWith(REGION.id))) {
+  for (const e of JSON.parse(readFileSync(`data/raw/${f}`, 'utf8')).elements) {
+    (e.type === 'node' ? nodes : e.type === 'way' ? ways : rels).set(e.id, e);
+  }
+}
+const P = new Map();
+const pt = (id) => {
+  let p = P.get(id);
+  if (!p) { const n = nodes.get(id); if (!n) return null; p = project(n.lat, n.lon); P.set(id, p); }
+  return p;
+};
+const wayPts = (w) => w.nodes.map(pt).filter(Boolean);
+
+// ---------- geometry helpers ----------
+const area = (r) => { let a = 0; for (let i = 0; i < r.length; i++) { const p = r[i], q = r[(i + 1) % r.length]; a += p[0] * q[1] - q[0] * p[1]; } return a / 2; };
+const centroid = (r) => { let x = 0, z = 0; for (const p of r) { x += p[0]; z += p[1]; } return [x / r.length, z / r.length]; };
+function pip(p, r) {
+  let c = false;
+  for (let i = 0, j = r.length - 1; i < r.length; j = i++) {
+    const a = r[i], b = r[j];
+    if ((a[1] > p[1]) !== (b[1] > p[1]) && p[0] < ((b[0] - a[0]) * (p[1] - a[1])) / (b[1] - a[1]) + a[0]) c = !c;
+  }
+  return c;
+}
+function cleanRing(pts) {
+  let r = pts.slice();
+  if (r.length > 1 && r[0][0] === r.at(-1)[0] && r[0][1] === r.at(-1)[1]) r.pop();
+  // drop near-duplicate and collinear points
+  for (let pass = 0; pass < 2; pass++) {
+    const o = [];
+    for (let i = 0; i < r.length; i++) {
+      const a = o.length ? o.at(-1) : r.at(-1), b = r[i], c = r[(i + 1) % r.length];
+      if (Math.hypot(b[0] - a[0], b[1] - a[1]) < 0.4) continue;
+      const cr = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]);
+      const l = Math.hypot(b[0] - a[0], b[1] - a[1]) * Math.hypot(c[0] - b[0], c[1] - b[1]);
+      if (l > 0 && Math.abs(cr) / l < 0.02) continue;
+      o.push(b);
+    }
+    r = o;
+  }
+  if (r.length < 3) return null;
+  if (area(r) < 0) r.reverse();
+  return r;
+}
+// Join member ways into closed rings (multipolygons).
+function assembleRings(wayList) {
+  const segs = wayList.map((w) => w.nodes.slice()).filter((s) => s.length > 1);
+  const rings = [];
+  while (segs.length) {
+    let cur = segs.shift();
+    let guard = 0;
+    while (cur[0] !== cur.at(-1) && guard++ < 1000) {
+      const i = segs.findIndex((s) => s[0] === cur.at(-1) || s.at(-1) === cur.at(-1));
+      if (i < 0) break;
+      const s = segs.splice(i, 1)[0];
+      cur = cur.concat(s[0] === cur.at(-1) ? s.slice(1) : s.reverse().slice(1));
+    }
+    if (cur[0] === cur.at(-1)) rings.push(cur.map(pt).filter(Boolean));
+  }
+  return rings;
+}
+// Sutherland–Hodgman polygon clip to axis-aligned rect
+function clipPoly(poly, x0, z0, x1, z1) {
+  const edges = [[(p) => p[0] >= x0, (a, b) => [x0, a[1] + ((b[1] - a[1]) * (x0 - a[0])) / (b[0] - a[0])]],
+    [(p) => p[0] <= x1, (a, b) => [x1, a[1] + ((b[1] - a[1]) * (x1 - a[0])) / (b[0] - a[0])]],
+    [(p) => p[1] >= z0, (a, b) => [a[0] + ((b[0] - a[0]) * (z0 - a[1])) / (b[1] - a[1]), z0]],
+    [(p) => p[1] <= z1, (a, b) => [a[0] + ((b[0] - a[0]) * (z1 - a[1])) / (b[1] - a[1]), z1]]];
+  let out = poly;
+  for (const [inside, inter] of edges) {
+    const inp = out; out = [];
+    for (let i = 0; i < inp.length; i++) {
+      const a = inp[i], b = inp[(i + 1) % inp.length];
+      if (inside(b)) { if (!inside(a)) out.push(inter(a, b)); out.push(b); } else if (inside(a)) out.push(inter(a, b));
+    }
+    if (!out.length) return null;
+  }
+  return out.length >= 3 ? out : null;
+}
+// Liang–Barsky clip of polyline into pieces inside rect
+function clipLine(pts, x0, z0, x1, z1) {
+  const pieces = []; let cur = null;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const [ax, az] = pts[i], [bx, bz] = pts[i + 1];
+    const dx = bx - ax, dz = bz - az;
+    let t0 = 0, t1 = 1, ok = true;
+    for (const [p, q] of [[-dx, ax - x0], [dx, x1 - ax], [-dz, az - z0], [dz, z1 - az]]) {
+      if (p === 0) { if (q < 0) { ok = false; break; } continue; }
+      const t = q / p;
+      if (p < 0) { if (t > t1) { ok = false; break; } if (t > t0) t0 = t; } else { if (t < t0) { ok = false; break; } if (t < t1) t1 = t; }
+    }
+    if (!ok || t1 - t0 < 1e-6) { if (cur) { pieces.push(cur); cur = null; } continue; }
+    const A = [ax + dx * t0, az + dz * t0], B = [ax + dx * t1, az + dz * t1];
+    if (!cur || t0 > 0) { if (cur) pieces.push(cur); cur = [A]; }
+    cur.push(B);
+    if (t1 < 1) { pieces.push(cur); cur = null; }
+  }
+  if (cur) pieces.push(cur);
+  return pieces.filter((p) => p.length >= 2);
+}
+const inRegion = (p) => Math.abs(p[0]) <= HALF && Math.abs(p[1]) <= HALF;
+const chunkOf = (x, z) => {
+  const cx = Math.floor((x + HALF) / CS), cz = Math.floor((z + HALF) / CS);
+  return cx < 0 || cz < 0 || cx >= N || cz >= N ? null : `${cx}_${cz}`;
+};
+const chunkRect = (cx, cz) => [-HALF + cx * CS, -HALF + cz * CS, -HALF + (cx + 1) * CS, -HALF + (cz + 1) * CS];
+const chunks = new Map();
+const C = (key) => {
+  if (!chunks.has(key)) chunks.set(key, { roads: [], areas: [], bld: [], mk: [], cw: [], tl: [], lamps: [], trees: [], sc: [], bs: [], rail: [], pil: [] });
+  return chunks.get(key);
+};
+const flat = (pts) => pts.flatMap((p) => [r1(p[0]), r1(p[1])]);
+const addPoint = (list, x, z, ...rest) => { const k = chunkOf(x, z); if (k) C(k)[list].push(r1(x), r1(z), ...rest.map(r2)); };
+
+// ---------- roads ----------
+const DRIVE = { motorway: 1, trunk: 1, primary: 1, secondary: 1, tertiary: 1, unclassified: 1, residential: 1, living_street: 1, service: 1, motorway_link: 1, trunk_link: 1, primary_link: 1, secondary_link: 1, tertiary_link: 1 };
+const PED = { pedestrian: 1, footway: 1, cycleway: 1, path: 1 };
+const DEF_W = { motorway: 24, trunk: 24, primary: 22, secondary: 16, tertiary: 12, unclassified: 8, residential: 7, living_street: 6, service: 4.5, pedestrian: 4, footway: 2.2, cycleway: 2.2, path: 1.8 };
+const SIDEWALK = { trunk: 4, primary: 4, secondary: 3.5, tertiary: 3, unclassified: 1.5, residential: 1.2 };
+const RANK = { motorway: 6, trunk: 6, primary: 5, secondary: 4, tertiary: 3, unclassified: 2, residential: 2, living_street: 1, service: 1 };
+const roadList = [];
+for (const w of ways.values()) {
+  const t = w.tags || {}; let hw = t.highway;
+  if (!hw || t.area === 'yes' || t.tunnel === 'yes' || +t.layer < 0) continue;
+  const base = hw.replace('_link', '');
+  if (!DRIVE[hw] && !PED[hw]) continue;
+  const pts = wayPts(w); if (pts.length < 2) continue;
+  let width = parseFloat(t.width);
+  if (!(width > 2)) {
+    const lanes = parseInt(t.lanes);
+    width = lanes > 0 && DRIVE[hw] ? lanes * 3.3 + (lanes >= 4 ? 2 : 0.6) : DEF_W[base] ?? 6;
+    if (hw.endsWith('_link')) width = Math.min(width, 8);
+  }
+  width = Math.min(width, 48);
+  const oneway = t.oneway === 'yes' || t.junction === 'roundabout';
+  const sw = DRIVE[hw] && t.service !== 'parking_aisle' && hw !== 'service' ? SIDEWALK[base] ?? 0 : 0;
+  roadList.push({ id: w.id, hw, base, drive: !!DRIVE[hw], width, sw, oneway, name: t.name || '', nodes: w.nodes, pts, lanes: parseInt(t.lanes) || 0 });
+}
+// junctions (nodes shared by >=2 drivable ways or interior node used twice)
+const nodeRoads = new Map();
+for (const r of roadList) if (r.drive) for (const n of new Set(r.nodes)) { if (!nodeRoads.has(n)) nodeRoads.set(n, []); nodeRoads.get(n).push(r); }
+const junction = new Map(); // nodeId -> radius
+for (const [n, rs] of nodeRoads) {
+  if (rs.length < 2) continue;
+  const rad = Math.max(...rs.map((r) => r.width / 2 + r.sw));
+  junction.set(n, rad);
+}
+const signalNodes = [...nodes.values()].filter((n) => n.tags?.highway === 'traffic_signals').map((n) => pt(n.id));
+
+for (const r of roadList) {
+  for (let cx = 0; cx < N; cx++) for (let cz = 0; cz < N; cz++) {
+    for (const piece of clipLine(r.pts, ...chunkRect(cx, cz))) {
+      const o = { t: r.hw, w: r2(r.width), p: flat(piece) };
+      if (r.sw) o.s = r.sw;
+      if (r.name) o.n = r.name;
+      if (r.oneway) o.o = 1;
+      C(`${cx}_${cz}`).roads.push(o);
+    }
+  }
+}
+// junction pads (fill corners), stored as round fill [x,z,roadRadius,sidewalkRadius]
+for (const [n, rad] of junction) {
+  const p = pt(n); const rs = nodeRoads.get(n);
+  const rr = Math.max(...rs.map((r) => r.width / 2));
+  const k = chunkOf(p[0], p[1]); if (!k) continue;
+  (C(k).jn ||= []).push(r1(p[0]), r1(p[1]), r2(rr * 0.97), r2(rad));
+}
+
+// lane markings, crosswalks, lamps, trees, scooters
+const MARK_DASH = 4, MARK_GAP = 5;
+function pushMark(type, ax, az, bx, bz) {
+  // split long marks into <=12m pieces and assign by midpoint
+  const L = Math.hypot(bx - ax, bz - az); const n = Math.max(1, Math.ceil(L / 12));
+  for (let i = 0; i < n; i++) {
+    const x0 = ax + ((bx - ax) * i) / n, z0 = az + ((bz - az) * i) / n, x1 = ax + ((bx - ax) * (i + 1)) / n, z1 = az + ((bz - az) * (i + 1)) / n;
+    const k = chunkOf((x0 + x1) / 2, (z0 + z1) / 2); if (k) C(k).mk.push(type, r1(x0), r1(z0), r1(x1), r1(z1));
+  }
+}
+let lampCount = 0;
+for (const r of roadList) {
+  if (!r.drive || r.width < 6) continue;
+  const R = rng(r.id);
+  const lanesTotal = r.lanes || Math.max(1, Math.round(r.width / 3.4));
+  for (let i = 0; i < r.nodes.length - 1; i++) {
+    const A = pt(r.nodes[i]), B = pt(r.nodes[i + 1]); if (!A || !B) continue;
+    const L = Math.hypot(B[0] - A[0], B[1] - A[1]); if (L < 1) continue;
+    const dx = (B[0] - A[0]) / L, dz = (B[1] - A[1]) / L, nx = -dz, nz = dx;
+    const s0 = junction.has(r.nodes[i]) ? junction.get(r.nodes[i]) + 1.5 : 0;
+    const s1 = L - (junction.has(r.nodes[i + 1]) ? junction.get(r.nodes[i + 1]) + 1.5 : 0);
+    if (s1 - s0 < 2) continue;
+    const at = (s, off) => [A[0] + dx * s + nx * off, A[1] + dz * s + nz * off];
+    const solid = (type, off) => { const p = at(s0, off), q = at(s1, off); pushMark(type, p[0], p[1], q[0], q[1]); };
+    const dashed = (off) => { for (let s = s0; s + MARK_DASH <= s1; s += MARK_DASH + MARK_GAP) { const p = at(s, off), q = at(s + MARK_DASH, off); pushMark(1, p[0], p[1], q[0], q[1]); } };
+    if (!r.oneway) {
+      if (r.width >= 13) { solid(0, 0.18); solid(0, -0.18); } else dashed(0); // yellow double / white dashed center
+      const perDir = Math.max(1, Math.floor(lanesTotal / 2));
+      for (let k = 1; k < perDir; k++) { const off = (k * r.width) / 2 / perDir; dashed(off); dashed(-off); }
+    } else {
+      for (let k = 1; k < lanesTotal; k++) dashed(-r.width / 2 + (k * r.width) / lanesTotal);
+    }
+    if (r.width >= 10) { solid(2, r.width / 2 - 0.3); solid(2, -r.width / 2 + 0.3); } // edge lines (white solid)
+    // street lamps on both sidewalks
+    if (r.sw >= 1.2) {
+      for (let s = s0 + 4 + R() * 6; s < s1 - 3; s += 32) {
+        for (const side of [1, -1]) {
+          const p = at(s, side * (r.width / 2 + 0.6));
+          addPoint('lamps', p[0], p[1], Math.atan2(-nx * side, -nz * side)); lampCount++;
+        }
+      }
+    }
+    // sidewalk trees on wide sidewalks
+    if (r.sw >= 3) {
+      for (let s = s0 + 9 + R() * 4; s < s1 - 4; s += 11) {
+        for (const side of [1, -1]) { const p = at(s, side * (r.width / 2 + r.sw * 0.55)); addPoint('trees', p[0], p[1], 0.8 + R() * 0.5); }
+      }
+    }
+    // scooters parked at road edge (local streets) — very Taiwanese
+    if ((r.base === 'residential' || r.base === 'tertiary' || r.base === 'unclassified') && L > 12) {
+      for (let s = s0 + 3; s < s1 - 3; s += 6 + R() * 18) {
+        if (R() < 0.45) continue;
+        const side = R() < 0.5 ? 1 : -1, n = 2 + Math.floor(R() * 6);
+        for (let k = 0; k < n && s + k * 0.9 < s1 - 2; k++) {
+          const p = at(s + k * 0.9, side * (r.width / 2 - 0.9));
+          addPoint('sc', p[0], p[1], Math.atan2(nx, nz) + (R() - 0.5) * 0.3, Math.floor(R() * 5));
+        }
+        s += n * 0.9;
+      }
+    }
+  }
+}
+// crosswalks + traffic lights at junctions of significant roads
+const ang = (dx, dz) => Math.atan2(dx, dz);
+let tlCount = 0;
+for (const [n, rad] of junction) {
+  const rs = nodeRoads.get(n); const J = pt(n);
+  if (Math.max(...rs.map((r) => RANK[r.base] || 0)) < 3) continue;
+  const signal = signalNodes.some((s) => Math.hypot(s[0] - J[0], s[1] - J[1]) < 30);
+  for (const r of rs) {
+    if (r.width < 6) continue;
+    const idx = r.nodes.indexOf(n);
+    for (const nb of [idx - 1, idx + 1]) {
+      if (nb < 0 || nb >= r.nodes.length) continue;
+      const Q = pt(r.nodes[nb]); if (!Q) continue;
+      const L = Math.hypot(Q[0] - J[0], Q[1] - J[1]); if (L < rad + 6) continue;
+      const dx = (Q[0] - J[0]) / L, dz = (Q[1] - J[1]) / L;
+      const d = rad - 1.5; // crosswalk center, just before the junction box
+      addPoint('cw', J[0] + dx * d, J[1] + dz * d, ang(dx, dz), r.width, 3.5);
+      if (signal) {
+        // pole on the right-hand corner for traffic approaching the junction (Taiwan drives on the right)
+        const nx = dz, nz = -dx; // right side when facing junction (direction -d)
+        const off = r.width / 2 + 0.8;
+        addPoint('tl', J[0] + dx * (rad + 0.5) - nx * off, J[1] + dz * (rad + 0.5) - nz * off, ang(-dx, -dz), Math.min(r.width / 2 + 0.5, 9));
+        tlCount++;
+      }
+    }
+  }
+}
+// explicit OSM crossings away from junctions
+for (const nd of nodes.values()) {
+  if (nd.tags?.highway !== 'crossing') continue;
+  const rs = nodeRoads.get(nd.id); if (!rs || junction.has(nd.id)) continue;
+  const r = rs[0]; const i = r.nodes.indexOf(nd.id); const a = pt(r.nodes[Math.max(0, i - 1)]), b = pt(r.nodes[Math.min(r.nodes.length - 1, i + 1)]);
+  const p = pt(nd.id); if (r.width < 5) continue;
+  addPoint('cw', p[0], p[1], ang(b[0] - a[0], b[1] - a[1]), r.width, 3.5);
+}
+for (const nd of nodes.values()) {
+  const t = nd.tags || {}; const p = pt(nd.id);
+  if (t.highway === 'street_lamp') addPoint('lamps', p[0], p[1], 0);
+  if (t.natural === 'tree') addPoint('trees', p[0], p[1], 1);
+  if (t.highway === 'bus_stop') addPoint('bs', p[0], p[1], 0);
+}
+
+// ---------- areas ----------
+function areaType(t) {
+  if (t.leisure === 'park' || t.leisure === 'garden' || ['grass', 'village_green', 'recreation_ground', 'meadow'].includes(t.landuse) || t.natural === 'grassland') return 'park';
+  if (t.natural === 'water' || t.waterway === 'riverbank' || t.landuse === 'basin') return 'water';
+  if (t.leisure === 'pitch') return 'pitch';
+  if (t.leisure === 'track') return 'track';
+  if (['construction', 'brownfield', 'greenfield'].includes(t.landuse)) return 'dirt';
+  if (t.amenity === 'parking' && t.parking !== 'underground') return 'parking';
+  if (t.highway === 'pedestrian' && t.area === 'yes') return 'plaza';
+  if (t.amenity === 'school' || t.amenity === 'university') return 'school';
+  return null;
+}
+const AREA_ORDER = { school: 0, dirt: 1, parking: 2, plaza: 3, park: 4, pitch: 5, track: 6, water: 7 };
+const areaPolys = [];
+const addArea = (type, ring, id) => {
+  const r = cleanRing(ring); if (!r) return;
+  areaPolys.push({ type, ring: r, id });
+};
+for (const w of ways.values()) {
+  const t = w.tags || {}; const type = areaType(t);
+  if (!type || w.nodes[0] !== w.nodes.at(-1)) continue;
+  addArea(type, wayPts(w), w.id);
+}
+for (const r of rels.values()) {
+  const t = r.tags || {}; if (t.type !== 'multipolygon') continue;
+  const type = areaType(t); if (!type) continue;
+  for (const ring of assembleRings(r.members.filter((m) => m.type === 'way' && m.role !== 'inner').map((m) => ways.get(m.ref)).filter(Boolean))) addArea(type, ring, r.id);
+}
+areaPolys.sort((a, b) => AREA_ORDER[a.type] - AREA_ORDER[b.type]);
+for (const a of areaPolys) {
+  for (let cx = 0; cx < N; cx++) for (let cz = 0; cz < N; cz++) {
+    const c = clipPoly(a.ring, ...chunkRect(cx, cz));
+    if (c && Math.abs(area(c)) > 2) C(`${cx}_${cz}`).areas.push({ t: a.type, p: flat(c) });
+  }
+}
+// park trees
+for (const a of areaPolys) {
+  if (a.type !== 'park') continue;
+  const R = rng(a.id); const A = Math.abs(area(a.ring)); const n = Math.min(200, Math.floor(A / 140));
+  const xs = a.ring.map((p) => p[0]), zs = a.ring.map((p) => p[1]);
+  const [mx, Mx, mz, Mz] = [Math.min(...xs), Math.max(...xs), Math.min(...zs), Math.max(...zs)];
+  for (let i = 0, tries = 0; i < n && tries < n * 5; tries++) {
+    const p = [mx + R() * (Mx - mx), mz + R() * (Mz - mz)];
+    if (pip(p, a.ring)) { addPoint('trees', p[0], p[1], 0.8 + R() * 0.7); i++; }
+  }
+}
+// tree rows
+for (const w of ways.values()) {
+  if (w.tags?.natural !== 'tree_row') continue;
+  const pts = wayPts(w);
+  for (let i = 0; i < pts.length - 1; i++) {
+    const [A, B] = [pts[i], pts[i + 1]]; const L = Math.hypot(B[0] - A[0], B[1] - A[1]);
+    for (let s = 0; s < L; s += 8) addPoint('trees', A[0] + ((B[0] - A[0]) * s) / L, A[1] + ((B[1] - A[1]) * s) / L, 0.9);
+  }
+}
+// rivers (open channels only; culverts skipped)
+for (const w of ways.values()) {
+  const t = w.tags || {};
+  if (!['river', 'stream', 'canal'].includes(t.waterway) || t.tunnel || +t.layer < 0) continue;
+  const width = parseFloat(t.width) || (t.waterway === 'river' ? 10 : 4);
+  for (let cx = 0; cx < N; cx++) for (let cz = 0; cz < N; cz++)
+    for (const piece of clipLine(wayPts(w), ...chunkRect(cx, cz))) C(`${cx}_${cz}`).roads.push({ t: 'river', w: width, p: flat(piece), n: t.name || undefined });
+}
+// elevated rail (Taichung MRT Green Line viaduct)
+for (const w of ways.values()) {
+  const t = w.tags || {};
+  if (!t.railway || t.bridge !== 'yes' || !['subway', 'light_rail', 'rail'].includes(t.railway)) continue;
+  const pts = wayPts(w);
+  for (let cx = 0; cx < N; cx++) for (let cz = 0; cz < N; cz++)
+    for (const piece of clipLine(pts, ...chunkRect(cx, cz))) C(`${cx}_${cz}`).rail.push({ w: 5, p: flat(piece) });
+  let acc = 0;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const [A, B] = [pts[i], pts[i + 1]]; const L = Math.hypot(B[0] - A[0], B[1] - A[1]);
+    for (let s = 30 - acc; s < L; s += 30) addPoint('pil', A[0] + ((B[0] - A[0]) * s) / L, A[1] + ((B[1] - A[1]) * s) / L, ang(B[0] - A[0], B[1] - A[1]));
+    acc = (acc + L) % 30;
+  }
+}
+
+// ---------- buildings ----------
+const skipOutline = new Set();
+for (const r of rels.values()) if (r.tags?.type === 'building') for (const m of r.members) if (m.role === 'outline') skipOutline.add(m.ref);
+const blds = [];
+function levelsH(t) {
+  const h = parseFloat(t.height); if (h > 0) return h;
+  const lv = parseFloat(t['building:levels']); if (lv > 0) return lv * 3.3 + 0.8;
+  return 0;
+}
+function addBuilding(ring, t, id) {
+  const r = cleanRing(ring); if (!r) return;
+  const A = area(r); if (A < 8) return;
+  const kind = t.building || (t['building:part'] ? 'part' : 'yes');
+  if (['construction', 'roof', 'bridge', 'no'].includes(kind) || +t.layer < 0 || t.location === 'underground') return;
+  const R = rng(id);
+  let h = levelsH(t);
+  if (!h) {
+    const pick = (a, b) => (a + Math.floor(R() * (b - a + 1))) * 3.3 + 0.8;
+    if (kind === 'house' || kind === 'detached' || kind === 'terrace') h = pick(3, 4);
+    else if (kind === 'apartments' || kind === 'residential') h = A < 200 ? pick(4, 6) : A < 700 ? pick(7, 14) : pick(12, 26);
+    else if (['commercial', 'retail', 'supermarket'].includes(kind)) h = A > 3000 ? pick(5, 9) : pick(3, 12);
+    else if (kind === 'school') h = pick(3, 5);
+    else if (kind === 'government' || kind === 'public' || kind === 'office') h = pick(6, 14);
+    else if (kind === 'hotel') h = pick(12, 22);
+    else if (kind === 'outbuilding' || kind === 'shed' || kind === 'kiosk') h = pick(1, 1);
+    else if (kind === 'temple') h = pick(1, 2);
+    else if (kind === 'train_station') h = 6;
+    else h = A < 150 ? pick(3, 4) : A < 500 ? pick(4, 8) : pick(6, 15);
+  }
+  let mh = parseFloat(t.min_height) || (parseFloat(t['building:min_level']) || 0) * 3.3;
+  if (kind === 'train_station' && !mh) { mh = 9; h = Math.max(h, 17); } // elevated MRT station over the road
+  if (h <= mh + 1) h = mh + 3.3;
+  blds.push({ id, ring: r, A, kind, h, mh, name: t.name || '', lv: parseFloat(t['building:levels']) || 0, part: !!t['building:part'] });
+}
+for (const w of ways.values()) {
+  const t = w.tags || {};
+  if (!(t.building || t['building:part']) || skipOutline.has(w.id) || w.nodes[0] !== w.nodes.at(-1)) continue;
+  addBuilding(wayPts(w), t, w.id);
+}
+for (const r of rels.values()) {
+  const t = r.tags || {}; if (t.type !== 'multipolygon' || !t.building) continue;
+  for (const ring of assembleRings(r.members.filter((m) => m.type === 'way' && m.role === 'outer').map((m) => ways.get(m.ref)).filter(Boolean))) addBuilding(ring, t, r.id);
+}
+// drop outlines that contain building:parts (parts already describe them)
+const parts = blds.filter((b) => b.part);
+const realBlds = blds.filter((b) => b.part || !parts.some((p) => pip(centroid(p.ring), b.ring)));
+
+// ---------- occupancy raster (1 m) for inferring missing buildings ----------
+const G = 2 * HALF + 40, OFF = HALF + 20;
+const occ = new Uint8Array(G * G);
+const cell = (x, z) => { const i = Math.floor(x + OFF), j = Math.floor(z + OFF); return i < 0 || j < 0 || i >= G || j >= G ? -1 : j * G + i; };
+function rasterPoly(ring, val, pad = 0) {
+  const xs = ring.map((p) => p[0]), zs = ring.map((p) => p[1]);
+  for (let z = Math.floor(Math.min(...zs) - pad); z <= Math.max(...zs) + pad; z++)
+    for (let x = Math.floor(Math.min(...xs) - pad); x <= Math.max(...xs) + pad; x++) {
+      const c = cell(x + 0.5, z + 0.5); if (c < 0) continue;
+      if (pip([x + 0.5, z + 0.5], ring) || (pad && ring.some((p) => Math.hypot(p[0] - x, p[1] - z) < pad))) occ[c] = val;
+    }
+}
+function rasterLine(pts, half) {
+  for (let i = 0; i < pts.length - 1; i++) {
+    const [A, B] = [pts[i], pts[i + 1]]; const L = Math.hypot(B[0] - A[0], B[1] - A[1]);
+    for (let s = 0; s <= L; s += 0.5) {
+      const x = A[0] + ((B[0] - A[0]) * s) / L, z = A[1] + ((B[1] - A[1]) * s) / L;
+      for (let dz = -half; dz <= half; dz++) for (let dx = -half; dx <= half; dx++) {
+        if (dx * dx + dz * dz > half * half) continue;
+        const c = cell(x + dx, z + dz); if (c >= 0) occ[c] = 1;
+      }
+    }
+  }
+}
+for (const b of realBlds) rasterPoly(b.ring, 1, 1.5);
+for (const r of roadList) rasterLine(r.pts, Math.ceil(r.width / 2 + r.sw + (r.drive ? 0.5 : 0)));
+for (const a of areaPolys) rasterPoly(a.ring, 1);
+for (const w of ways.values()) { const t = w.tags || {}; if (t.landuse === 'construction' || t.landuse === 'brownfield' || t.amenity === 'parking_space') if (w.nodes[0] === w.nodes.at(-1)) rasterPoly(wayPts(w), 1); }
+for (const w of ways.values()) if (w.tags?.waterway) rasterLine(wayPts(w), 3);
+const free = (x, z) => { const c = cell(x, z); return c >= 0 && !occ[c]; };
+function rectFree(o, u, v, w, d) { // o origin, u along (unit), v inward (unit)
+  for (let a = 0.4; a < w - 0.3; a += 0.9) for (let b = 0.4; b < d - 0.3; b += 0.9) {
+    const x = o[0] + u[0] * a + v[0] * b, z = o[1] + u[1] * a + v[1] * b;
+    if (!free(x, z) || !inRegion([x, z])) return false;
+  }
+  return true;
+}
+function rectMark(o, u, v, w, d) {
+  for (let a = 0; a < w; a += 0.5) for (let b = 0; b < d; b += 0.5) { const c = cell(o[0] + u[0] * a + v[0] * b, o[1] + u[1] * a + v[1] * b); if (c >= 0) occ[c] = 1; }
+}
+let genId = 1; const genBlds = [];
+const landuse = [];
+for (const w of ways.values()) { const t = w.tags || {}; if (['residential', 'commercial', 'retail'].includes(t.landuse) && w.nodes[0] === w.nodes.at(-1)) { const r = cleanRing(wayPts(w)); if (r) landuse.push({ r, t: t.landuse, id: w.id }); } }
+for (const rel of rels.values()) { const t = rel.tags || {}; if (t.type === 'multipolygon' && ['residential', 'commercial'].includes(t.landuse)) for (const ring of assembleRings(rel.members.filter((m) => m.type === 'way' && m.role === 'outer').map((m) => ways.get(m.ref)).filter(Boolean))) { const r = cleanRing(ring); if (r) landuse.push({ r, t: t.landuse, id: rel.id }); } }
+for (const lu of landuse) {
+  const R = rng(lu.id); const ring = lu.r;
+  // 1) rows of townhouses (透天厝) facing the block edges
+  for (let i = 0; i < ring.length; i++) {
+    const A = ring[i], B = ring[(i + 1) % ring.length];
+    const L = Math.hypot(B[0] - A[0], B[1] - A[1]); if (L < 8) continue;
+    const u = [(B[0] - A[0]) / L, (B[1] - A[1]) / L], v = [-u[1], u[0]]; // inward for CCW-positive ring
+    let s = 1, floors = 0, rowLeft = 0;
+    while (s < L - 4) {
+      const w = 4 + R() * 2, d = 12 + R() * 5;
+      if (rowLeft <= 0) { floors = 3 + Math.floor(R() * 3); rowLeft = 3 + Math.floor(R() * 5); if (R() < 0.15) floors += 2; }
+      let placed = false;
+      for (const sb of [0, 1, 2, 3, 4, 6, 8, 10, 12]) {
+        const o = [A[0] + u[0] * s + v[0] * sb, A[1] + u[1] * s + v[1] * sb];
+        if (s + w > L - 1) break;
+        if (rectFree(o, u, v, w, d) && pip([o[0] + u[0] * w / 2 + v[0] * d / 2, o[1] + u[1] * w / 2 + v[1] * d / 2], ring)) {
+          rectMark(o, u, v, w, d);
+          // corners: front-left, front-right, back-right, back-left → make CCW below
+          const q = [o, [o[0] + u[0] * w, o[1] + u[1] * w], [o[0] + u[0] * w + v[0] * d, o[1] + u[1] * w + v[1] * d], [o[0] + v[0] * d, o[1] + v[1] * d]];
+          genBlds.push({ id: -(genId++), ring: area(q) < 0 ? q.reverse() : q, A: w * d, kind: 'house', h: floors * 3.3 + 0.8, mh: 0, name: '', lv: floors, gen: 1, front: area(q) < 0 ? 2 : 0 });
+          placed = true; break;
+        }
+      }
+      s += placed ? w : 2; rowLeft--;
+    }
+  }
+  // 2) apartment blocks in the interior (公寓/大樓)
+  const xs = ring.map((p) => p[0]), zs = ring.map((p) => p[1]);
+  for (let z = Math.min(...zs) + 6; z < Math.max(...zs) - 6; z += 26) for (let x = Math.min(...xs) + 6; x < Math.max(...xs) - 6; x += 30) {
+    const w = 16 + R() * 10, d = 14 + R() * 8;
+    const o = [x, z], u = [1, 0], v = [0, 1];
+    if (!pip([x + w / 2, z + d / 2], ring) || !rectFree([x - 3, z - 3], u, v, w + 6, d + 6)) continue;
+    rectMark(o, u, v, w, d);
+    const fl = R() < 0.6 ? 5 + Math.floor(R() * 4) : 10 + Math.floor(R() * 12);
+    genBlds.push({ id: -(genId++), ring: [[x, z], [x + w, z], [x + w, z + d], [x, z + d]], A: w * d, kind: 'apartments', h: fl * 3.3 + 0.8, mh: 0, name: '', lv: fl, gen: 1 });
+  }
+}
+for (const b of genBlds) if (area(b.ring) < 0) b.ring.reverse();
+
+// front edge = edge closest to a drivable road
+const segGrid = new Map(); const GS = 40;
+for (const r of roadList) if (r.drive) for (let i = 0; i < r.pts.length - 1; i++) {
+  const [A, B] = [r.pts[i], r.pts[i + 1]];
+  for (let gx = Math.floor(Math.min(A[0], B[0]) / GS) - 1; gx <= Math.floor(Math.max(A[0], B[0]) / GS) + 1; gx++)
+    for (let gz = Math.floor(Math.min(A[1], B[1]) / GS) - 1; gz <= Math.floor(Math.max(A[1], B[1]) / GS) + 1; gz++) {
+      const k = gx + ',' + gz; if (!segGrid.has(k)) segGrid.set(k, []); segGrid.get(k).push([A, B, r.width / 2]);
+    }
+}
+function roadDist(p) {
+  let best = 1e9;
+  for (const [A, B, hw] of segGrid.get(Math.floor(p[0] / GS) + ',' + Math.floor(p[1] / GS)) || []) {
+    const dx = B[0] - A[0], dz = B[1] - A[1]; const l2 = dx * dx + dz * dz || 1;
+    const t = Math.max(0, Math.min(1, ((p[0] - A[0]) * dx + (p[1] - A[1]) * dz) / l2));
+    best = Math.min(best, Math.hypot(p[0] - A[0] - dx * t, p[1] - A[1] - dz * t) - hw);
+  }
+  return best;
+}
+// POI names -> signboards on real buildings
+const pois = [];
+for (const nd of nodes.values()) {
+  const t = nd.tags || {};
+  if (t.name && (t.shop || ['restaurant', 'cafe', 'fast_food', 'bank', 'pharmacy', 'dentist', 'doctors', 'clinic', 'bar', 'ice_cream'].includes(t.amenity))) pois.push({ p: pt(nd.id), name: t.name });
+}
+const allBlds = realBlds.concat(genBlds);
+for (const b of allBlds) {
+  const c = centroid(b.ring); if (!inRegion(c)) continue;
+  const k = chunkOf(c[0], c[1]); if (!k) continue;
+  let fe = b.front ?? 0;
+  if (b.front === undefined) {
+    let best = 1e9;
+    for (let i = 0; i < b.ring.length; i++) {
+      const A = b.ring[i], B = b.ring[(i + 1) % b.ring.length];
+      if (Math.hypot(B[0] - A[0], B[1] - A[1]) < 3) continue;
+      const d = roadDist([(A[0] + B[0]) / 2, (A[1] + B[1]) / 2]); if (d < best) { best = d; fe = i; }
+    }
+  }
+  const o = { id: b.id, h: r1(b.h), p: flat(b.ring), k: b.kind, fe };
+  if (b.mh) o.mh = r1(b.mh);
+  if (b.name) o.n = b.name;
+  if (b.gen) o.g = 1;
+  const signs = b.gen ? [] : pois.filter((q) => pip(q.p, b.ring) || Math.hypot(q.p[0] - c[0], q.p[1] - c[1]) < Math.sqrt(b.A) / 2 + 6).map((q) => q.name).slice(0, 3);
+  if (signs.length) o.s = signs;
+  C(k).bld.push(o);
+}
+
+// ---------- spawn + cars ----------
+const shizheng = roadList.filter((r) => r.name === '市政路');
+let best = null;
+for (const r of shizheng) for (let i = 0; i < r.pts.length - 1; i++) {
+  const [A, B] = [r.pts[i], r.pts[i + 1]]; const L = Math.hypot(B[0] - A[0], B[1] - A[1]);
+  if (L < 30) continue;
+  const m = [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2]; const d = Math.hypot(m[0], m[1]);
+  if (!best || d < best.d) best = { d, A, B, L, r };
+}
+if (!best) throw new Error('市政路 not found in region');
+const dx = (best.B[0] - best.A[0]) / best.L, dz = (best.B[1] - best.A[1]) / best.L, nx = -dz, nz = dx;
+const mid = [(best.A[0] + best.B[0]) / 2, (best.A[1] + best.B[1]) / 2];
+const edge = best.r.width / 2 + best.r.sw / 2;
+const spawn = { x: r1(mid[0] + nx * edge), z: r1(mid[1] + nz * edge), heading: r2(Math.atan2(-nx, -nz)) };
+const cars = [-9, 3, 15].map((s, i) => ({ x: r1(mid[0] + dx * s - nx * (best.r.width / 2 - 2.2)), z: r1(mid[1] + dz * s - nz * (best.r.width / 2 - 2.2)), heading: r2(Math.atan2(-dx, -dz)), color: i }));
+
+// ---------- write ----------
+rmSync(OUT, { recursive: true, force: true });
+mkdirSync(`${OUT}/chunks`, { recursive: true });
+const list = [];
+const stats = { roads: 0, buildings: 0, inferredBuildings: 0, areas: 0, lamps: 0, trees: 0, scooters: 0, trafficLights: 0, crosswalks: 0 };
+for (const [k, c] of chunks) {
+  if (!c.roads.length && !c.bld.length && !c.areas.length) continue;
+  for (const key of Object.keys(c)) if (Array.isArray(c[key]) && !c[key].length) delete c[key];
+  writeFileSync(`${OUT}/chunks/${k}.json`, JSON.stringify(c));
+  list.push(k);
+  stats.roads += c.roads?.length || 0; stats.areas += c.areas?.length || 0;
+  stats.buildings += c.bld?.length || 0; stats.inferredBuildings += c.bld?.filter((b) => b.g).length || 0;
+  stats.lamps += (c.lamps?.length || 0) / 3; stats.trees += (c.trees?.length || 0) / 3; stats.scooters += (c.sc?.length || 0) / 4;
+  stats.trafficLights += (c.tl?.length || 0) / 4; stats.crosswalks += (c.cw?.length || 0) / 5;
+}
+const manifest = {
+  version: 1, region: REGION.id, name: REGION.name, center: REGION.center, halfSize: HALF, chunkSize: CS, grid: N,
+  chunks: list.sort(), spawn, cars, stats, builtAt: new Date().toISOString().slice(0, 10),
+  attribution: '地圖資料 © OpenStreetMap contributors，依 ODbL 授權 (openstreetmap.org/copyright)。部分建築外觀與缺漏建築為程序化推估，非精確實景。',
+};
+writeFileSync(`${OUT}/manifest.json`, JSON.stringify(manifest, null, 1));
+console.log(stats, 'chunks', list.length, 'spawn', spawn);

@@ -1,0 +1,143 @@
+import * as THREE from 'three';
+import { Physics } from './physics';
+import { ChunkManager } from './world/chunkManager';
+import type { Manifest } from './world/types';
+import { Input } from './input';
+import { CameraRig } from './camera';
+import { Player } from './player';
+import { Vehicle } from './vehicle';
+
+const REGION = 'qiqi';
+const DATA_URL = `${import.meta.env.BASE_URL}data/${REGION}`; // relative base -> works on GitHub Pages sub-paths
+const params = new URLSearchParams(location.search);
+const LOW = params.has('low');
+
+const $ = (id: string) => document.getElementById(id)!;
+
+async function main() {
+  const canvas = $('c') as HTMLCanvasElement;
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: !LOW, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, LOW ? 1 : 1.5));
+  renderer.setSize(innerWidth, innerHeight);
+  renderer.shadowMap.enabled = !LOW;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
+
+  const scene = new THREE.Scene();
+  const SKY = new THREE.Color('#a9cbe8');
+  scene.background = SKY;
+  scene.fog = new THREE.Fog(SKY, 180, 600);
+  const cam = new THREE.PerspectiveCamera(65, innerWidth / innerHeight, 0.4, 900);
+  scene.add(new THREE.HemisphereLight(0xdde9f5, 0x6b6550, 1.6));
+  const sun = new THREE.DirectionalLight(0xfff2dd, 2.2);
+  sun.castShadow = !LOW;
+  sun.shadow.mapSize.set(2048, 2048);
+  const S = 70; Object.assign(sun.shadow.camera, { left: -S, right: S, top: S, bottom: -S, near: 1, far: 400 });
+  sun.shadow.bias = -0.0005; sun.shadow.normalBias = 0.4;
+  scene.add(sun, sun.target);
+  const SUN_DIR = new THREE.Vector3(-0.45, 0.8, 0.35).normalize();
+
+  addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); cam.aspect = innerWidth / innerHeight; cam.updateProjectionMatrix(); });
+
+  const manifest = (await (await fetch(`${DATA_URL}/manifest.json`)).json()) as Manifest;
+  $('attr').innerHTML = `地圖資料 © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors (ODbL) · 部分建築外觀為程序化推估`;
+  const physics = await Physics.create(manifest.halfSize);
+  const chunks = new ChunkManager(scene, manifest, DATA_URL, physics);
+  const input = new Input(canvas);
+  const rig = new CameraRig(cam, physics);
+
+  const spawn = new THREE.Vector3(manifest.spawn.x, 0, manifest.spawn.z);
+  // stream in the area around the spawn before creating dynamic bodies
+  while (!chunks.readyAround(spawn, 140)) { chunks.update(spawn); await new Promise((r) => setTimeout(r, 30)); }
+  chunks.update(spawn);
+
+  const player = new Player(physics, spawn);
+  scene.add(player.mesh);
+  player.heading = manifest.spawn.heading;
+  rig.yaw = manifest.spawn.heading + Math.PI;
+  const cars = manifest.cars.map((c) => new Vehicle(physics, c, c.heading, c.color));
+  for (const c of cars) scene.add(c.mesh);
+  let driving: Vehicle | null = null;
+
+  const start = $('start') as HTMLButtonElement;
+  start.disabled = false; start.textContent = '點擊開始';
+  start.onclick = () => { $('overlay').classList.add('hidden'); input.lock(); };
+  (window as any).__game = { scene, physics, chunks, player, cars, cam, renderer, get driving() { return driving; }, input };
+
+  const clock = new THREE.Clock();
+  let acc = 0, hudT = 0, frames = 0, fps = 0, fpsT = 0;
+  const STEP = 1 / 60;
+
+  function nearestCar() {
+    let best: Vehicle | null = null, bd = 4.5;
+    for (const c of cars) { const d = c.position.distanceTo(player.position); if (d < bd) { bd = d; best = c; } }
+    return best;
+  }
+
+  function frame() {
+    const dt = Math.min(clock.getDelta(), 0.1);
+    // ---- enter / exit vehicle ----
+    if (input.hit('KeyF')) {
+      if (driving) {
+        const car = driving;
+        const left = new THREE.Vector3(0, 0, -1).applyQuaternion(car.quaternion); left.y = 0; left.normalize(); // driver side (left)
+        const out = car.position.addScaledVector(left, 2.2); out.y = 0.1;
+        player.setActive(true, out); player.heading = car.heading;
+        car.drive({ throttle: 0, steer: 0, handbrake: true }, dt);
+        driving = null;
+      } else {
+        const c = nearestCar();
+        if (c) { driving = c; player.setActive(false); }
+      }
+    }
+    if (driving && input.hit('KeyR') && (driving.flipped || Math.abs(driving.speed) < 2)) driving.reset();
+
+    // ---- fixed-step simulation ----
+    acc += dt;
+    while (acc >= STEP) {
+      if (driving) {
+        driving.drive({
+          throttle: input.axis(['KeyS', 'ArrowDown'], ['KeyW', 'ArrowUp']),
+          steer: input.axis(['KeyD', 'ArrowRight'], ['KeyA', 'ArrowLeft']),
+          handbrake: input.down('Space'),
+        }, STEP);
+      } else player.update(STEP, input, rig.forward());
+      for (const c of cars) c.step(STEP);
+      physics.world.step();
+      acc -= STEP;
+    }
+    player.sync();
+    for (const c of cars) c.sync();
+
+    // ---- camera + streaming ----
+    const focus = driving ? driving.position : player.position;
+    if (driving) rig.update(dt, input, focus, { minDist: 6, maxDist: 18, follow: Math.abs(driving.speed) > 2 ? driving.heading + Math.PI : undefined, exclude: driving.body, height: 2.0 });
+    else rig.update(dt, input, focus, { minDist: 2.5, maxDist: 14, exclude: player.body, height: 1.6 });
+    if (rig.wantDist < 6 && driving) rig.wantDist = 9;
+    const ov = (window as any).__camOverride as number[] | undefined; // debug/test hook: [x,y,z,targetX,targetZ]
+    if (ov) { cam.position.set(ov[0], ov[1], ov[2]); cam.lookAt(ov[3], 0, ov[4]); }
+    chunks.update(focus);
+    sun.position.copy(focus).addScaledVector(SUN_DIR, 200); sun.target.position.copy(focus);
+
+    renderer.render(scene, cam);
+
+    // ---- HUD ----
+    frames++; fpsT += dt; if (fpsT >= 0.5) { fps = Math.round(frames / fpsT); frames = 0; fpsT = 0; }
+    hudT -= dt;
+    if (hudT <= 0) {
+      hudT = 0.25;
+      const st = chunks.stats, info = renderer.info.render;
+      $('loc').textContent = chunks.roadNameAt(focus) || manifest.name;
+      $('stats').textContent = `FPS ${fps} · draw ${info.calls} · tris ${(info.triangles / 1000).toFixed(0)}k\nchunks ${st.loaded} (detail ${st.detail}) · colliders ${physics.colliderChunks}\nx ${focus.x.toFixed(0)} z ${focus.z.toFixed(0)}`;
+      $('prompt').textContent = driving ? '按 F 下車 · 空白鍵煞車' + (driving.flipped ? ' · 按 R 扶正' : '') : nearestCar() ? '按 F 上車' : '';
+      $('speed').textContent = driving ? `${Math.abs(driving.speed * 3.6).toFixed(0)} km/h` : '';
+    }
+    input.endFrame();
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+}
+
+main().catch((e) => {
+  console.error(e);
+  const b = $('start'); b.textContent = '載入失敗：' + (e?.message ?? e);
+});

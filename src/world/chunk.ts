@@ -1,0 +1,140 @@
+import * as THREE from 'three';
+import { GeoBuilder, col } from './builder';
+import type { ChunkData } from './types';
+import { getMats } from './materials';
+import { buildDetailed, buildFar, type Bucket, type BuildCtx } from './buildings';
+import { instanced, scooterColor } from './props';
+import { SignAtlas } from './textures';
+
+const C = {
+  ground: col('#a9a597'), sidewalk: col('#bba595'), asphalt: col('#4b4d52'), foot: col('#c4bcae'),
+  yellow: col('#e8c23a'), white: col('#efefef'), viaduct: col('#cfcdc6'), viaductUnder: col('#9d9b95'),
+  area: { park: col('#6da352'), pitch: col('#5c9a49'), track: col('#b0573f'), dirt: col('#a48a66'), parking: col('#6f7073'), plaza: col('#cdc5b4'), school: col('#b6ae98') } as Record<string, THREE.Color>,
+};
+const RANK: Record<string, number> = { primary: 5, trunk: 5, secondary: 4, tertiary: 3, unclassified: 2, residential: 2, living_street: 1, service: 1 };
+const DRIVE = new Set(Object.keys(RANK).concat(['primary_link', 'secondary_link', 'tertiary_link', 'trunk_link']));
+
+export interface PointCollider { x: number; z: number; r: number; h: number }
+
+export class Chunk {
+  base = new THREE.Group();
+  detail: THREE.Group | null = null;
+  far: THREE.Group | null = null;
+  colTri: { v: Float32Array; i: Uint32Array } | null = null;
+  colPoints: PointCollider[] = [];
+  private disposables: { dispose(): void }[] = [];
+  readonly cx: number; readonly cz: number;
+  constructor(public key: string, public data: ChunkData, public x0: number, public z0: number, public size: number) {
+    [this.cx, this.cz] = key.split('_').map(Number);
+    this.base.name = `chunk-${key}`;
+    this.buildBase();
+  }
+
+  private mesh(g: GeoBuilder, mat: THREE.Material, group: THREE.Group, shadow = false) {
+    if (g.empty) return;
+    const m = new THREE.Mesh(g.build(), mat);
+    m.receiveShadow = true; m.castShadow = shadow; m.matrixAutoUpdate = false;
+    group.add(m); this.disposables.push(m.geometry);
+    return m;
+  }
+
+  /** Ground, areas, roads, markings: always visible while the chunk is loaded. */
+  private buildBase() {
+    const d = this.data, M = getMats();
+    const g = new GeoBuilder(), w = new GeoBuilder(), v = new GeoBuilder(), vu = new GeoBuilder();
+    const s = this.size, x0 = this.x0, z0 = this.z0;
+    g.quad([x0, 0, z0], [x0 + s, 0, z0], [x0 + s, 0, z0 + s], [x0, 0, z0 + s], C.ground, [0, 1, 0]);
+    for (const a of d.areas ?? []) {
+      const ring: number[][] = []; for (let i = 0; i < a.p.length; i += 2) ring.push([a.p[i], a.p[i + 1]]);
+      if (a.t === 'water') w.polygon(ring, 0.05, C.white); else g.polygon(ring, 0.02 + (a.t === 'park' ? 0.01 : 0), C.area[a.t] ?? C.ground);
+    }
+    const roads = d.roads ?? [];
+    for (const r of roads) {
+      if (r.t === 'river') { w.ribbon(r.p, r.w / 2, 0.05, C.white); g.ribbon(r.p, r.w / 2 + 2, 0.035, C.area.park); continue; }
+      if (r.s) g.ribbon(r.p, r.w / 2 + r.s, 0.06, C.sidewalk);
+    }
+    const jn = d.jn ?? [];
+    for (let i = 0; i < jn.length; i += 4) g.disc(jn[i], jn[i + 1], jn[i + 3], 0.06, C.sidewalk);
+    for (const r of roads) {
+      if (r.t === 'river') continue;
+      if (DRIVE.has(r.t)) g.ribbon(r.p, r.w / 2, 0.09 + (RANK[r.t.replace('_link', '')] ?? 1) * 0.004, C.asphalt);
+      else g.ribbon(r.p, r.w / 2, 0.075, C.foot);
+    }
+    for (let i = 0; i < jn.length; i += 4) g.disc(jn[i], jn[i + 1], jn[i + 2], 0.115, C.asphalt);
+    const mk = d.mk ?? [];
+    for (let i = 0; i < mk.length; i += 5) {
+      const [t, ax, az, bx, bz] = mk.slice(i, i + 5);
+      const len = Math.hypot(bx - ax, bz - az); if (len < 0.2) continue;
+      g.rect((ax + bx) / 2, (az + bz) / 2, len, t === 0 ? 0.15 : 0.15, Math.atan2(bx - ax, bz - az), 0.13, t === 0 ? C.yellow : C.white);
+    }
+    const cw = d.cw ?? []; // zebra crossings: stripes parallel to the road, laid across it
+    for (let i = 0; i < cw.length; i += 5) {
+      const [x, z, ang, width, depth] = cw.slice(i, i + 5);
+      const nx = Math.cos(ang), nz = -Math.sin(ang);
+      for (let o = -width / 2 + 0.6; o < width / 2 - 0.3; o += 1.0) g.rect(x + nx * o, z + nz * o, depth, 0.5, ang, 0.14, C.white);
+    }
+    // elevated MRT viaduct deck
+    for (const r of d.rail ?? []) { v.ribbon(r.p, r.w / 2, 11, C.viaduct); vu.ribbon(r.p, r.w / 2, 10.4, C.viaductUnder); }
+    const groundMesh = this.mesh(g, M.ground, this.base);
+    if (groundMesh) groundMesh.castShadow = false;
+    this.mesh(w, M.water, this.base);
+    if (!v.empty) {
+      const deck = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }); this.disposables.push(deck);
+      this.mesh(v, deck, this.base, true); this.mesh(vu, deck, this.base);
+    }
+    const pil = instanced('pillar', d.pil, 3, M.prop, (o, r) => { o.position.set(r[0], 0, r[1]); o.rotation.y = r[2]; });
+    if (pil) this.addInst(this.base, pil);
+    for (let i = 0; i < (d.pil?.length ?? 0); i += 3) this.colPoints.push({ x: d.pil![i], z: d.pil![i + 1], r: 1.1, h: 10 });
+  }
+
+  private addInst(group: THREE.Group, m: THREE.InstancedMesh) { group.add(m); this.disposables.push({ dispose: () => m.dispose() }); }
+
+  /** Near LOD: detailed buildings, signs, street furniture, and collision data. */
+  buildDetail() {
+    if (this.detail) return;
+    const d = this.data, M = getMats();
+    const grp = new THREE.Group(); grp.name = `detail-${this.key}`;
+    const b = { plain: new GeoBuilder(), apt: new GeoBuilder(), th: new GeoBuilder(), glass: new GeoBuilder(), ribbon: new GeoBuilder(), shop: new GeoBuilder(), sign: new GeoBuilder() } as Record<Bucket, GeoBuilder>;
+    const ctx: BuildCtx = { b, atlas: new SignAtlas(), ac: [], tanks: [], col: { v: [], i: [] } };
+    for (const bd of d.bld ?? []) buildDetailed(bd, ctx);
+    this.mesh(b.plain, M.plain, grp, true);
+    for (const k of ['apt', 'th', 'glass', 'ribbon'] as const) this.mesh(b[k], M.facade[k], grp, true);
+    this.mesh(b.shop, M.shop, grp);
+    if (!b.sign.empty) {
+      const tex = ctx.atlas.texture();
+      const mat = new THREE.MeshLambertMaterial({ map: tex, vertexColors: true, emissive: 0x222222 });
+      this.mesh(b.sign, mat, grp); this.disposables.push(tex, mat);
+    }
+    const P = M.prop;
+    const add = (m: THREE.InstancedMesh | null) => m && this.addInst(grp, m);
+    add(instanced('ac', ctx.ac, 4, P, (o, r) => { o.position.set(r[0], r[1], r[2]); o.rotation.y = r[3]; }));
+    add(instanced('tank', ctx.tanks, 4, P, (o, r) => { o.position.set(r[0], r[1], r[2]); o.scale.setScalar(r[3]); }));
+    add(instanced('lamp', d.lamps, 3, P, (o, r) => { o.position.set(r[0], 0, r[1]); o.rotation.y = r[2]; }));
+    add(instanced('tree', d.trees, 3, P, (o, r, i) => { o.position.set(r[0], 0, r[1]); o.scale.setScalar(r[2]); o.rotation.y = i * 1.7; }));
+    add(instanced('scooter', d.sc, 4, P, (o, r) => { o.position.set(r[0], 0, r[1]); o.rotation.y = r[2]; return scooterColor(r[3]); }));
+    add(instanced('busstop', d.bs, 3, P, (o, r) => { o.position.set(r[0], 0, r[1]); }));
+    add(instanced('tlPole', d.tl, 4, P, (o, r) => { o.position.set(r[0], 0, r[1]); o.rotation.y = r[2]; }));
+    add(instanced('tlArm', d.tl, 4, P, (o, r) => { o.position.set(r[0], 0, r[1]); o.rotation.y = r[2]; o.scale.set(r[3], 1, 1); }));
+    add(instanced('tlHead', d.tl, 4, P, (o, r) => {
+      const a = r[2]; o.position.set(r[0] - Math.cos(a) * r[3] * 0.8, 5.55, r[1] + Math.sin(a) * r[3] * 0.8); o.rotation.y = a;
+    }));
+    this.detail = grp;
+    this.colTri = { v: new Float32Array(ctx.col.v), i: new Uint32Array(ctx.col.i) };
+    const pts = (arr: number[] | undefined, stride: number, r: number, h: number) => { for (let i = 0; i < (arr?.length ?? 0); i += stride) this.colPoints.push({ x: arr![i], z: arr![i + 1], r, h }); };
+    pts(d.lamps, 3, 0.15, 9); pts(d.tl, 4, 0.15, 6); pts(d.trees, 3, 0.25, 3);
+  }
+
+  buildFar() {
+    if (this.far) return;
+    const g = new GeoBuilder();
+    for (const bd of this.data.bld ?? []) buildFar(bd, g);
+    this.far = new THREE.Group(); this.far.name = `far-${this.key}`;
+    this.mesh(g, getMats().plain, this.far);
+  }
+
+  dispose() {
+    for (const d of this.disposables) d.dispose();
+    this.disposables = [];
+    this.base.removeFromParent(); this.detail?.removeFromParent(); this.far?.removeFromParent();
+  }
+}
