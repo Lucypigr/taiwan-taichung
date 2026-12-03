@@ -8,8 +8,9 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "data:fetch": "node scripts/fetch-osm.mjs",
-    "data:build": "node scripts/build-map.mjs",
-    "test": "node tests/data.test.mjs && node tests/vehicle.test.mjs"
+    "test": "node tests/data.test.mjs && node tests/vehicle.test.mjs",
+    "data:gov": "node scripts/fetch-gov.mjs",
+    "data:build": "node scripts/build-map.mjs"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.21.0",

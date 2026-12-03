@@ -1,6 +1,7 @@
 // Converts raw OSM JSON (data/raw) into cleaned, projected, chunked map data (public/data/<region>).
 // Data © OpenStreetMap contributors, ODbL 1.0. Inferred buildings are flagged with g:1.
-import { readFileSync, readdirSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
+import { readFileSync, readdirSync, writeFileSync, mkdirSync, rmSync, existsSync } from 'node:fs';
+import { twd97ToWgs84 } from './lib/twd97.mjs';
 import { REGION, project } from './region.mjs';
 
 const HALF = REGION.halfSizeM, CS = REGION.chunkSize, N = Math.round((2 * HALF) / CS);
@@ -416,7 +417,33 @@ for (const r of rels.values()) {
 }
 // drop outlines that contain building:parts (parts already describe them)
 const parts = blds.filter((b) => b.part);
-const realBlds = blds.filter((b) => b.part || !parts.some((p) => pip(centroid(p.ring), b.ring)));
+const osmBlds = blds.filter((b) => b.part || !parts.some((p) => pip(centroid(p.ring), b.ring)));
+
+// ---------- official footprints + floor counts (臺中市政府 114年建物成果資料), preferred over OSM ----------
+const GOV_FILE = `data/sources/${REGION.id}_gov_buildings.json`;
+const gov = existsSync(GOV_FILE) ? JSON.parse(readFileSync(GOV_FILE, 'utf8')) : null;
+let realBlds = osmBlds;
+if (gov) {
+  const INHERIT = new Set(['temple', 'shrine', 'school', 'government', 'public', 'office', 'hotel', 'commercial', 'retail', 'supermarket', 'hospital', 'university', 'college']);
+  const elevated = osmBlds.filter((o) => o.mh > 0);
+  const govBlds = [];
+  for (const [floors, , structure, gid, ...xy] of gov.features) {
+    const pts = []; for (let i = 0; i < xy.length; i += 2) { const [la, lo] = twd97ToWgs84(xy[i], xy[i + 1]); pts.push(project(la, lo)); }
+    const r = cleanRing(pts); if (!r) continue;
+    const A = area(r); if (A < 6) continue;
+    const c = centroid(r);
+    if (elevated.some((o) => pip(c, o.ring))) continue; // MRT station deck sits above the road
+    const fl = Math.max(1, floors);
+    const b = { id: 3e9 + gid, ring: r, A, kind: structure === 2 || structure === 5 ? 'shed' : 'yes', h: fl * 3.2 + (fl > 1 ? 0.8 : 0.6), mh: 0, name: '', lv: fl, gov: 1 };
+    const o = osmBlds.find((ob) => !ob.mh && pip(c, ob.ring));
+    if (o) { if (INHERIT.has(o.kind)) b.kind = o.kind; b.name = o.name; }
+    govBlds.push(b);
+  }
+  // keep OSM buildings the official map doesn't have (elevated structures, very new buildings)
+  const keep = osmBlds.filter((o) => o.mh > 0 || !govBlds.some((g) => pip(centroid(g.ring), o.ring) || pip(centroid(o.ring), g.ring)));
+  realBlds = govBlds.concat(keep);
+  console.log(`official buildings: ${govBlds.length}, OSM-only kept: ${keep.length}, OSM replaced: ${osmBlds.length - keep.length}`);
+}
 
 // ---------- occupancy raster (1 m) for inferring missing buildings ----------
 const G = 2 * HALF + 40, OFF = HALF + 20;
@@ -462,7 +489,7 @@ let genId = 1; const genBlds = [];
 const landuse = [];
 for (const w of ways.values()) { const t = w.tags || {}; if (['residential', 'commercial', 'retail'].includes(t.landuse) && w.nodes[0] === w.nodes.at(-1)) { const r = cleanRing(wayPts(w)); if (r) landuse.push({ r, t: t.landuse, id: w.id }); } }
 for (const rel of rels.values()) { const t = rel.tags || {}; if (t.type === 'multipolygon' && ['residential', 'commercial'].includes(t.landuse)) for (const ring of assembleRings(rel.members.filter((m) => m.type === 'way' && m.role === 'outer').map((m) => ways.get(m.ref)).filter(Boolean))) { const r = cleanRing(ring); if (r) landuse.push({ r, t: t.landuse, id: rel.id }); } }
-for (const lu of landuse) {
+for (const lu of gov ? [] : landuse) {
   const R = rng(lu.id); const ring = lu.r;
   // 1) rows of townhouses (透天厝) facing the block edges
   for (let i = 0; i < ring.length; i++) {
@@ -542,6 +569,7 @@ for (const b of allBlds) {
   if (b.mh) o.mh = r1(b.mh);
   if (b.name) o.n = b.name;
   if (b.gen) o.g = 1;
+  if (b.gov) o.v = 1;
   const signs = b.gen ? [] : pois.filter((q) => pip(q.p, b.ring) || Math.hypot(q.p[0] - c[0], q.p[1] - c[1]) < Math.sqrt(b.A) / 2 + 6).map((q) => q.name).slice(0, 3);
   if (signs.length) o.s = signs;
   C(k).bld.push(o);
@@ -567,21 +595,24 @@ const cars = [-9, 3, 15].map((s, i) => ({ x: r1(mid[0] + dx * s - nx * (best.r.w
 rmSync(OUT, { recursive: true, force: true });
 mkdirSync(`${OUT}/chunks`, { recursive: true });
 const list = [];
-const stats = { roads: 0, buildings: 0, inferredBuildings: 0, areas: 0, lamps: 0, trees: 0, scooters: 0, trafficLights: 0, crosswalks: 0 };
+const stats = { roads: 0, buildings: 0, officialBuildings: 0, inferredBuildings: 0, areas: 0, lamps: 0, trees: 0, scooters: 0, trafficLights: 0, crosswalks: 0 };
 for (const [k, c] of chunks) {
   if (!c.roads.length && !c.bld.length && !c.areas.length) continue;
   for (const key of Object.keys(c)) if (Array.isArray(c[key]) && !c[key].length) delete c[key];
   writeFileSync(`${OUT}/chunks/${k}.json`, JSON.stringify(c));
   list.push(k);
   stats.roads += c.roads?.length || 0; stats.areas += c.areas?.length || 0;
-  stats.buildings += c.bld?.length || 0; stats.inferredBuildings += c.bld?.filter((b) => b.g).length || 0;
+  stats.buildings += c.bld?.length || 0; stats.inferredBuildings += c.bld?.filter((b) => b.g).length || 0; stats.officialBuildings += c.bld?.filter((b) => b.v).length || 0;
   stats.lamps += (c.lamps?.length || 0) / 3; stats.trees += (c.trees?.length || 0) / 3; stats.scooters += (c.sc?.length || 0) / 4;
   stats.trafficLights += (c.tl?.length || 0) / 4; stats.crosswalks += (c.cw?.length || 0) / 5;
 }
 const manifest = {
   version: 1, region: REGION.id, name: REGION.name, center: REGION.center, halfSize: HALF, chunkSize: CS, grid: N,
   chunks: list.sort(), spawn, cars, stats, builtAt: new Date().toISOString().slice(0, 10),
-  attribution: '地圖資料 © OpenStreetMap contributors，依 ODbL 授權 (openstreetmap.org/copyright)。部分建築外觀與缺漏建築為程序化推估，非精確實景。',
+  attribution: '地圖資料 © OpenStreetMap contributors，依 ODbL 授權 (openstreetmap.org/copyright)。'
+    + (gov ? `建物輪廓與樓層：${gov.source.publisher}「${gov.source.name}」，依${gov.source.license}。` : '')
+    + '建築外觀細節為程序化生成，非精確實景。',
+  sources: gov ? [{ name: gov.source.name, publisher: gov.source.publisher, url: gov.source.dataset, license: gov.source.license }] : [],
 };
 writeFileSync(`${OUT}/manifest.json`, JSON.stringify(manifest, null, 1));
 console.log(stats, 'chunks', list.length, 'spawn', spawn);

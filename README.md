@@ -1,6 +1,6 @@
 # 台中市 3D 開放世界（MVP）
 
-以 **OpenStreetMap 真實道路與建築資料**生成的 Low-poly 台中街景網頁遊戲。第一階段範圍：台中七期 **市政路周邊約 1 km²**。
+以 **OpenStreetMap 真實道路**與**臺中市政府官方建物圖資（輪廓＋樓層數）**生成的 Low-poly 台中街景網頁遊戲。第一階段範圍：台中七期 **市政路周邊約 1 km²**。
 
 技術：Three.js · TypeScript · Vite · Rapier.js（物理）· WebGL 2 · GitHub Pages（純靜態、無後端、無付費 API）。
 
@@ -32,7 +32,8 @@ node tests/smoke.mjs   # 瀏覽器整合測試（需 Playwright + Chromium，會
 
 ```bash
 npm run data:fetch   # 一次性下載 OSM 原始資料到 data/raw（不納入版控）
-npm run data:build   # 清理、投影、切塊 → public/data/<region>/
+npm run data:gov     # 一次性下載臺中市建物圖資（約 78 MB，需 7z 解壓），裁切本區 → data/sources/（納入版控）
+npm run data:build   # 合併、清理、投影、切塊 → public/data/<region>/
 ```
 
 - 區域設定：`scripts/region.mjs`（中心點、範圍、chunk 大小）。擴張到全台中只需新增區域並重跑。
@@ -57,9 +58,12 @@ src/camera.ts   第三人稱鏡頭（含碰撞縮短）
 ## 資料來源與授權
 
 - 地圖資料 © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors，依 **ODbL 1.0** 授權；遊戲內右下角持續標示。
-- 道路位置/形狀、建築輪廓與位置、公園、河川、紅綠燈位置、店家名稱（招牌）來自 OSM。
-- **程序化推估**（非精確實景）：OSM 缺漏的建築（`g:1`，依 landuse=residential 等區塊推估之透天厝/公寓）、
-  缺少高度資料的樓層數、建築外觀、騎樓、招牌類別、冷氣機、水塔、機車與路燈配置。
+  道路位置/形狀、公園、河川、紅綠燈位置、店家名稱（招牌）、建物用途（廟宇、學校等）來自 OSM。
+- **建物輪廓與樓層數**：臺中市政府「臺中市114年建物成果資料」（[data.gov.tw 資料集 169806](https://data.gov.tw/dataset/169806)），
+  依[政府資料開放授權條款－第1版](https://data.gov.tw/license)使用。本區約 1,430 棟，取代先前的 OSM 輪廓與推估建築。
+  OSM 有而官方圖資沒有的建物（較新落成的大樓、捷運高架車站）仍保留 OSM 版本。
+- **程序化生成**（非精確實景）：建築外觀（窗戶、顏色、騎樓、鐵窗）、招牌類別、冷氣機、水塔、頂樓加蓋、機車與路燈配置。
+  沒有官方圖資的區域，仍會依 landuse 區塊推估建築（`g:1`）。
 - 所有貼圖皆為執行時 Canvas 程序化產生，無外部美術素材。
 
 ## 部署

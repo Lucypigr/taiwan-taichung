@@ -1,7 +1,7 @@
 /** Chunk data format produced by scripts/build-map.mjs (coordinates in meters, x=east, z=south). */
 export interface RoadData { t: string; w: number; p: number[]; s?: number; n?: string; o?: 1 }
 export interface AreaData { t: string; p: number[] }
-export interface BuildingData { id: number; h: number; mh?: number; p: number[]; k: string; fe: number; n?: string; g?: 1; s?: string[] }
+export interface BuildingData { id: number; h: number; mh?: number; p: number[]; k: string; fe: number; n?: string; g?: 1; v?: 1; s?: string[] } // g: inferred, v: official footprint
 export interface ChunkData {
   roads?: RoadData[];
   areas?: AreaData[];
@@ -22,4 +22,5 @@ export interface Manifest {
   spawn: { x: number; z: number; heading: number };
   cars: { x: number; z: number; heading: number; color: number }[];
   attribution: string; stats: Record<string, number>;
+  sources?: { name: string; publisher: string; url: string; license: string }[];
 }

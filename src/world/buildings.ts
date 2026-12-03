@@ -149,7 +149,7 @@ export function buildDetailed(d: BuildingData, ctx: BuildCtx) {
 
   // ---- upper floors (with podium/tower split for high-rises) ----
   let topRing = ring, topY = h;
-  if (c.tower && A > 500 && h > 30) {
+  if (c.tower && A > 500 && h > 30 && !d.v) { // official footprints are already split into podium/tower parts
     const podH = GF + 3.3 * 3;
     walls(ctx, ring, GF, podH, fac(upper === 'glass' ? 'ribbon' : upper, c.tint));
     roof(ctx, ring, podH, c.roof);
@@ -173,11 +173,11 @@ export function buildDetailed(d: BuildingData, ctx: BuildCtx) {
       if (pip(p, topRing)) ctx.tanks.push(p[0], topY, p[1], 0.8 + R() * 0.5);
     }
   }
-  if (c.town && R() < 0.45 && A > 30) {
+  if (c.town && R() < 0.2 && A > 40) {
     // oriented box aligned to the front edge, scaled into the footprint
     let umin = 1e9, umax = -1e9, vmin = 1e9, vmax = -1e9;
     for (const p of ring) { const u = (p[0] - ct[0]) * fu[0] + (p[1] - ct[1]) * fu[1], v = (p[0] - ct[0]) * fout[0] + (p[1] - ct[1]) * fout[1]; umin = Math.min(umin, u); umax = Math.max(umax, u); vmin = Math.min(vmin, v); vmax = Math.max(vmax, v); }
-    const hu = (umax - umin) * 0.4, hv = (vmax - vmin) * 0.3, cu = (umax + umin) / 2, cv = (vmax + vmin) / 2 - (vmax - vmin) * 0.15;
+    const hu = (umax - umin) * 0.3, hv = (vmax - vmin) * 0.22, cu = (umax + umin) / 2, cv = (vmax + vmin) / 2 - (vmax - vmin) * 0.15;
     const cx = ct[0] + fu[0] * cu + fout[0] * cv, cz = ct[1] + fu[1] * cu + fout[1] * cv;
     if (pip([cx, cz], ring) && hu > 1 && hv > 1) ctx.b.plain.box(cx, topY + 1.3, cz, hu, 1.3, hv, Math.atan2(-fu[1], fu[0]), PAL.shed[Math.floor(R() * 4)]);
   }
@@ -206,7 +206,7 @@ export function buildDetailed(d: BuildingData, ctx: BuildCtx) {
     if (uv) {
       const w = Math.min(fLen - 0.6, 7), t0 = (fLen - w) / 2; const y0 = GF + 0.25, y1 = y0 + Math.min(1.4, w / 2);
       const p0 = wallPt(t0, 0.12), p1 = wallPt(t0 + w, 0.12);
-      sg.quad([p0[0], y0, p0[1]], [p1[0], y0, p1[1]], [p1[0], y1, p1[1]], [p0[0], y1, p0[1]], WHITE, [fout[0], 0, fout[1]], [[uv[0], uv[1]], [uv[2], uv[1]], [uv[2], uv[3]], [uv[0], uv[3]]]);
+      sg.quad([p0[0], y0, p0[1]], [p1[0], y0, p1[1]], [p1[0], y1, p1[1]], [p0[0], y1, p0[1]], WHITE, [fout[0], 0, fout[1]], [[uv[2], uv[1]], [uv[0], uv[1]], [uv[0], uv[3]], [uv[2], uv[3]]]);
     }
     // vertical signs sticking out from the facade
     for (let k = 0; k < Math.min(names.length + (R() < 0.5 ? 1 : 0), 2); k++) {
@@ -227,7 +227,7 @@ export function buildDetailed(d: BuildingData, ctx: BuildCtx) {
       const w = Math.min(fLen * 0.7, 26), t0 = (fLen - w) / 2, y1 = topY - 1.5, y0 = y1 - w / 2.2;
       if (y0 > GF + 2) {
         const p0 = wallPt(t0, 0.15), p1 = wallPt(t0 + w, 0.15);
-        sg.quad([p0[0], y0, p0[1]], [p1[0], y0, p1[1]], [p1[0], y1, p1[1]], [p0[0], y1, p0[1]], WHITE, [fout[0], 0, fout[1]], [[uv[0], uv[1]], [uv[2], uv[1]], [uv[2], uv[3]], [uv[0], uv[3]]]);
+        sg.quad([p0[0], y0, p0[1]], [p1[0], y0, p1[1]], [p1[0], y1, p1[1]], [p0[0], y1, p0[1]], WHITE, [fout[0], 0, fout[1]], [[uv[2], uv[1]], [uv[0], uv[1]], [uv[0], uv[3]], [uv[2], uv[3]]]);
       }
     }
   }
