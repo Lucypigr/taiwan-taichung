@@ -3,12 +3,14 @@ import { GeoBuilder, col } from './builder';
 import type { ChunkData } from './types';
 import { getMats } from './materials';
 import { buildDetailed, buildFar, type Bucket, type BuildCtx } from './buildings';
-import { instanced, scooterColor } from './props';
+import { instanced, scooterColor, carColor } from './props';
 import { SignAtlas } from './textures';
 
 const C = {
-  ground: col('#a9a597'), sidewalk: col('#bba595'), asphalt: col('#4b4d52'), foot: col('#c4bcae'),
-  yellow: col('#e8c23a'), white: col('#efefef'), viaduct: col('#cfcdc6'), viaductUnder: col('#9d9b95'),
+  // palette sampled from 2026 street-level imagery of 七期 (Mapillary)
+  ground: col('#9d9a8c'), sidewalk: col('#b5aea3'), asphalt: col('#505257'), foot: col('#c4bcae'), median: col('#56883f'), curb: col('#c9c6be'),
+  yellow: col('#e2bd3a'), white: col('#efefef'), red: col('#c4372f'), viaduct: col('#c9c6be'), viaductUnder: col('#f2f0ea'), barrier: col('#d9ddd6'),
+  hedge: col('#3f7a33'),
   area: { park: col('#6da352'), pitch: col('#5c9a49'), track: col('#b0573f'), dirt: col('#a48a66'), parking: col('#6f7073'), plaza: col('#cdc5b4'), school: col('#b6ae98') } as Record<string, THREE.Color>,
 };
 const RANK: Record<string, number> = { primary: 5, trunk: 5, secondary: 4, tertiary: 3, unclassified: 2, residential: 2, living_street: 1, service: 1 };
@@ -51,7 +53,11 @@ export class Chunk {
     const roads = d.roads ?? [];
     for (const r of roads) {
       if (r.t === 'river') { w.ribbon(r.p, r.w / 2, 0.05, C.white); g.ribbon(r.p, r.w / 2 + 2, 0.035, C.area.park); continue; }
-      if (r.s) g.ribbon(r.p, r.w / 2 + r.s, 0.06, C.sidewalk);
+      if (r.mg) { // dual carriageway: planted median on the left, sidewalk on the right only
+        g.band(r.p, -(r.w / 2 + r.mg / 2 + 0.05), -r.w / 2, 0.065, C.median);
+        g.band(r.p, -r.w / 2 - 0.3, -r.w / 2, 0.07, C.curb);
+        if (r.s) g.band(r.p, -r.w / 2, r.w / 2 + r.s, 0.06, C.sidewalk);
+      } else if (r.s) g.ribbon(r.p, r.w / 2 + r.s, 0.06, C.sidewalk);
     }
     const jn = d.jn ?? [];
     for (let i = 0; i < jn.length; i += 4) g.disc(jn[i], jn[i + 1], jn[i + 3], 0.06, C.sidewalk);
@@ -65,7 +71,7 @@ export class Chunk {
     for (let i = 0; i < mk.length; i += 5) {
       const [t, ax, az, bx, bz] = mk.slice(i, i + 5);
       const len = Math.hypot(bx - ax, bz - az); if (len < 0.2) continue;
-      g.rect((ax + bx) / 2, (az + bz) / 2, len, t === 0 ? 0.15 : 0.15, Math.atan2(bx - ax, bz - az), 0.13, t === 0 ? C.yellow : C.white);
+      g.rect((ax + bx) / 2, (az + bz) / 2, len, t === 3 ? 0.12 : 0.15, Math.atan2(bx - ax, bz - az), 0.13, t === 0 ? C.yellow : t === 3 ? C.red : C.white);
     }
     const cw = d.cw ?? []; // zebra crossings: stripes parallel to the road, laid across it
     for (let i = 0; i < cw.length; i += 5) {
@@ -74,7 +80,12 @@ export class Chunk {
       for (let o = -width / 2 + 0.6; o < width / 2 - 0.3; o += 1.0) g.rect(x + nx * o, z + nz * o, depth, 0.5, ang, 0.14, C.white);
     }
     // elevated MRT viaduct deck
-    for (const r of d.rail ?? []) { v.ribbon(r.p, r.w / 2, 11, C.viaduct); vu.ribbon(r.p, r.w / 2, 10.4, C.viaductUnder); }
+    // elevated MRT Green Line viaduct: box-girder deck (10.0–12.2 m) with side noise barriers
+    for (const r of d.rail ?? []) {
+      v.ribbon(r.p, r.w / 2, 12.2, C.viaduct); vu.ribbon(r.p, r.w / 2 - 0.6, 10.0, C.viaductUnder);
+      for (const sd of [-1, 1]) { v.wallAlong(r.p, sd * r.w / 2, 11.2, 13.6, C.barrier); vu.wallAlong(r.p, sd * (r.w / 2 - 0.6), 10.0, 11.2, C.viaductUnder); }
+      v.band(r.p, -r.w / 2, -r.w / 2 + 0.01, 11.2, C.viaduct);
+    }
     const groundMesh = this.mesh(g, M.ground, this.base);
     if (groundMesh) groundMesh.castShadow = false;
     this.mesh(w, M.water, this.base);
@@ -94,11 +105,11 @@ export class Chunk {
     if (this.detail) return;
     const d = this.data, M = getMats();
     const grp = new THREE.Group(); grp.name = `detail-${this.key}`;
-    const b = { plain: new GeoBuilder(), apt: new GeoBuilder(), th: new GeoBuilder(), glass: new GeoBuilder(), ribbon: new GeoBuilder(), shop: new GeoBuilder(), sign: new GeoBuilder() } as Record<Bucket, GeoBuilder>;
+    const b = { plain: new GeoBuilder(), apt: new GeoBuilder(), th: new GeoBuilder(), glass: new GeoBuilder(), ribbon: new GeoBuilder(), stone: new GeoBuilder(), shop: new GeoBuilder(), sign: new GeoBuilder() } as Record<Bucket, GeoBuilder>;
     const ctx: BuildCtx = { b, atlas: new SignAtlas(), ac: [], tanks: [], col: { v: [], i: [] } };
     for (const bd of d.bld ?? []) buildDetailed(bd, ctx);
     this.mesh(b.plain, M.plain, grp, true);
-    for (const k of ['apt', 'th', 'glass', 'ribbon'] as const) this.mesh(b[k], M.facade[k], grp, true);
+    for (const k of ['apt', 'th', 'glass', 'ribbon', 'stone'] as const) this.mesh(b[k], M.facade[k], grp, true);
     this.mesh(b.shop, M.shop, grp);
     if (!b.sign.empty) {
       const tex = ctx.atlas.texture();
@@ -110,7 +121,23 @@ export class Chunk {
     add(instanced('ac', ctx.ac, 4, P, (o, r) => { o.position.set(r[0], r[1], r[2]); o.rotation.y = r[3]; }));
     add(instanced('tank', ctx.tanks, 4, P, (o, r) => { o.position.set(r[0], r[1], r[2]); o.scale.setScalar(r[3]); }));
     add(instanced('lamp', d.lamps, 3, P, (o, r) => { o.position.set(r[0], 0, r[1]); o.rotation.y = r[2]; }));
-    add(instanced('tree', d.trees, 3, P, (o, r, i) => { o.position.set(r[0], 0, r[1]); o.scale.setScalar(r[2]); o.rotation.y = i * 1.7; }));
+    const trees = d.trees ?? [], broad: number[] = [], tall: number[] = [];
+    for (let i = 0; i < trees.length; i += 3) ((i / 3) % 6 === 5 ? tall : broad).push(trees[i], trees[i + 1], trees[i + 2]);
+    const tint = (i: number) => new THREE.Color(1, 1, 1).multiplyScalar(0.85 + ((i * 37) % 23) / 75);
+    const placeTree = (o: THREE.Object3D, r: number[], i: number) => { o.position.set(r[0], 0, r[1]); o.scale.set(r[2], r[2] * (0.9 + (i % 5) * 0.05), r[2]); o.rotation.y = i * 1.7; return tint(i); };
+    add(instanced('tree', broad, 3, P, placeTree));
+    add(instanced('treeTall', tall, 3, P, placeTree));
+    add(instanced('car', d.pc, 4, P, (o, r) => { o.position.set(r[0], 0, r[1]); o.rotation.y = r[2]; return carColor(r[3]); }));
+    // hedges (綠籬) along kerbs and medians, merged into one mesh
+    const hg = d.hg ?? [];
+    if (hg.length) {
+      const hb = new GeoBuilder();
+      for (let i = 0; i < hg.length; i += 5) {
+        const [ax, az, bx, bz, w] = hg.slice(i, i + 5); const L = Math.hypot(bx - ax, bz - az); if (L < 0.5) continue;
+        hb.box((ax + bx) / 2, 0.5, (az + bz) / 2, L / 2, 0.45, w / 2, Math.atan2(-(bz - az), bx - ax), C.hedge.clone().multiplyScalar(0.88 + ((i * 13) % 17) / 70));
+      }
+      this.mesh(hb, P, grp, true);
+    }
     add(instanced('scooter', d.sc, 4, P, (o, r) => { o.position.set(r[0], 0, r[1]); o.rotation.y = r[2]; return scooterColor(r[3]); }));
     add(instanced('busstop', d.bs, 3, P, (o, r) => { o.position.set(r[0], 0, r[1]); }));
     add(instanced('tlPole', d.tl, 4, P, (o, r) => { o.position.set(r[0], 0, r[1]); o.rotation.y = r[2]; }));
@@ -121,7 +148,9 @@ export class Chunk {
     this.detail = grp;
     this.colTri = { v: new Float32Array(ctx.col.v), i: new Uint32Array(ctx.col.i) };
     const pts = (arr: number[] | undefined, stride: number, r: number, h: number) => { for (let i = 0; i < (arr?.length ?? 0); i += stride) this.colPoints.push({ x: arr![i], z: arr![i + 1], r, h }); };
-    pts(d.lamps, 3, 0.15, 9); pts(d.tl, 4, 0.15, 6); pts(d.trees, 3, 0.25, 3);
+    pts(d.lamps, 3, 0.15, 9); pts(d.tl, 4, 0.15, 6); pts(d.trees, 3, 0.25, 4);
+    const pc = d.pc ?? []; // parked cars: two cylinders along the body
+    for (let i = 0; i < pc.length; i += 4) for (const k of [-1.2, 1.2]) this.colPoints.push({ x: pc[i] + Math.sin(pc[i + 2]) * k, z: pc[i + 1] + Math.cos(pc[i + 2]) * k, r: 0.9, h: 1.5 });
   }
 
   buildFar() {
@@ -130,6 +159,8 @@ export class Chunk {
     for (const bd of this.data.bld ?? []) buildFar(bd, g);
     this.far = new THREE.Group(); this.far.name = `far-${this.key}`;
     this.mesh(g, getMats().plain, this.far);
+    const ft = instanced('treeFar', this.data.trees, 3, getMats().prop, (o, r) => { o.position.set(r[0], 0, r[1]); o.scale.setScalar(r[2]); });
+    if (ft) { ft.castShadow = false; this.addInst(this.far, ft); }
   }
 
   dispose() {

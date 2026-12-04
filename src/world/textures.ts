@@ -48,6 +48,23 @@ export const texTownhouse = () => canvasTex(256, 256, (g) => {
   }
 });
 
+/** Stone-clad residential tower (七期 大樓): pilasters, deep windows, balcony slabs with glass rails. */
+export const texStone = () => canvasTex(256, 256, (g) => {
+  g.fillStyle = '#ffffff'; g.fillRect(0, 0, 256, 256);
+  g.strokeStyle = 'rgba(0,0,0,0.06)'; g.lineWidth = 1; // stone panel joints
+  for (let y = 0; y < 256; y += 32) { g.beginPath(); g.moveTo(0, y + .5); g.lineTo(256, y + .5); g.stroke(); }
+  for (let fy = 0; fy < 2; fy++) for (let bx = 0; bx < 2; bx++) {
+    const x = bx * 128, y = fy * 128;
+    g.fillStyle = 'rgba(0,0,0,0.10)'; g.fillRect(x, y, 10, 128); // pilaster shadow
+    g.fillStyle = '#2c3640'; g.fillRect(x + 22, y + 14, 86, 84); // recessed window
+    g.fillStyle = '#5d7385'; g.fillRect(x + 26, y + 18, 37, 58); g.fillRect(x + 67, y + 18, 37, 58);
+    g.fillStyle = 'rgba(190,210,222,0.55)'; g.fillRect(x + 18, y + 76, 94, 24); // glass balcony rail
+    g.fillStyle = '#dcdcdc'; g.fillRect(x + 18, y + 74, 94, 3);
+    g.fillStyle = '#ffffff'; g.fillRect(x + 12, y + 100, 106, 12); // balcony slab
+    g.fillStyle = 'rgba(0,0,0,0.28)'; g.fillRect(x + 12, y + 112, 106, 4);
+  }
+});
+
 /** Office / tower curtain wall. */
 export const texGlass = () => canvasTex(256, 256, (g) => {
   const grd = g.createLinearGradient(0, 0, 256, 256);

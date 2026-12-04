@@ -1,8 +1,8 @@
 import * as THREE from 'three';
-import { texApartment, texGlass, texRibbon, texShop, texTownhouse } from './textures';
+import { texApartment, texGlass, texRibbon, texShop, texStone, texTownhouse } from './textures';
 
 /** Shared materials (created once, reused by every chunk to minimise state changes). */
-export type FacadeStyle = 'apt' | 'th' | 'glass' | 'ribbon';
+export type FacadeStyle = 'apt' | 'th' | 'glass' | 'ribbon' | 'stone';
 export interface Mats {
   ground: THREE.Material;
   plain: THREE.Material;
@@ -19,7 +19,7 @@ export function getMats(): Mats {
   mats = {
     ground: lam({}),
     plain: lam({}),
-    facade: { apt: lam({ map: texApartment() }), th: lam({ map: texTownhouse() }), glass: lam({ map: texGlass() }), ribbon: lam({ map: texRibbon() }) },
+    facade: { apt: lam({ map: texApartment() }), th: lam({ map: texTownhouse() }), glass: lam({ map: texGlass() }), ribbon: lam({ map: texRibbon() }), stone: lam({ map: texStone() }) },
     shop: lam({ map: texShop() }),
     prop: lam({}),
     water: new THREE.MeshLambertMaterial({ color: 0x4f86a8, transparent: true, opacity: 0.85 }),

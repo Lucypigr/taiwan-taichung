@@ -134,7 +134,7 @@ const C = (key) => {
   return chunks.get(key);
 };
 const flat = (pts) => pts.flatMap((p) => [r1(p[0]), r1(p[1])]);
-const addPoint = (list, x, z, ...rest) => { const k = chunkOf(x, z); if (k) C(k)[list].push(r1(x), r1(z), ...rest.map(r2)); };
+const addPoint = (list, x, z, ...rest) => { const k = chunkOf(x, z); if (k) (C(k)[list] ||= []).push(r1(x), r1(z), ...rest.map(r2)); };
 
 // ---------- roads ----------
 const DRIVE = { motorway: 1, trunk: 1, primary: 1, secondary: 1, tertiary: 1, unclassified: 1, residential: 1, living_street: 1, service: 1, motorway_link: 1, trunk_link: 1, primary_link: 1, secondary_link: 1, tertiary_link: 1 };
@@ -169,6 +169,40 @@ for (const [n, rs] of nodeRoads) {
   const rad = Math.max(...rs.map((r) => r.width / 2 + r.sw));
   junction.set(n, rad);
 }
+// planted medians: a one-way carriageway with an opposite one-way carriageway on its left (Taiwan drives on the right)
+{
+  const SG = 30, grid = new Map();
+  for (const r of roadList) if (r.drive && r.oneway) for (let i = 0; i < r.pts.length - 1; i++) {
+    const A = r.pts[i], B = r.pts[i + 1], k = Math.floor((A[0] + B[0]) / 2 / SG) + ',' + Math.floor((A[1] + B[1]) / 2 / SG);
+    if (!grid.has(k)) grid.set(k, []); grid.get(k).push({ r, A, B });
+  }
+  for (const r of roadList) {
+    if (!r.drive || !r.oneway || (RANK[r.base] || 0) < 3) continue;
+    const gaps = [], pairs = new Map(); let segs = 0;
+    for (let i = 0; i < r.pts.length - 1; i++) {
+      const A = r.pts[i], B = r.pts[i + 1], L = Math.hypot(B[0] - A[0], B[1] - A[1]); if (L < 8) continue; segs++;
+      const dx = (B[0] - A[0]) / L, dz = (B[1] - A[1]) / L, lx = dz, lz = -dx; // left normal
+      const m = [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2];
+      let best = null;
+      for (let gx = -2; gx <= 2; gx++) for (let gz = -2; gz <= 2; gz++) for (const sg of grid.get((Math.floor(m[0] / SG) + gx) + ',' + (Math.floor(m[1] / SG) + gz)) || []) {
+        if (sg.r === r) continue;
+        const ex = sg.B[0] - sg.A[0], ez = sg.B[1] - sg.A[1], el = Math.hypot(ex, ez) || 1;
+        if ((ex * dx + ez * dz) / el > -0.8) continue; // must run the opposite way
+        const t = Math.max(0, Math.min(1, ((m[0] - sg.A[0]) * ex + (m[1] - sg.A[1]) * ez) / (el * el)));
+        const vx = sg.A[0] + ex * t - m[0], vz = sg.A[1] + ez * t - m[1], d = Math.hypot(vx, vz);
+        if ((vx * lx + vz * lz) < 0.85 * d) continue; // must be on the left
+        if (!best || d < best.d) best = { d, o: sg.r };
+      }
+      if (!best) continue;
+      const gap = best.d - r.width / 2 - best.o.width / 2;
+      if (gap > 0.8 && gap < 25) { gaps.push(gap); pairs.set(best.o.id, (pairs.get(best.o.id) || 0) + 1); }
+    }
+    if (gaps.length && gaps.length >= segs * 0.5) {
+      gaps.sort((a, b) => a - b); r.mg = gaps[gaps.length >> 1];
+      r.pair = [...pairs.entries()].sort((a, b) => b[1] - a[1])[0][0];
+    }
+  }
+}
 const signalNodes = [...nodes.values()].filter((n) => n.tags?.highway === 'traffic_signals').map((n) => pt(n.id));
 
 for (const r of roadList) {
@@ -178,6 +212,7 @@ for (const r of roadList) {
       if (r.sw) o.s = r.sw;
       if (r.name) o.n = r.name;
       if (r.oneway) o.o = 1;
+      if (r.mg) o.mg = r2(r.mg);
       C(`${cx}_${cz}`).roads.push(o);
     }
   }
@@ -200,6 +235,14 @@ function pushMark(type, ax, az, bx, bz) {
     const k = chunkOf((x0 + x1) / 2, (z0 + z1) / 2); if (k) C(k).mk.push(type, r1(x0), r1(z0), r1(x1), r1(z1));
   }
 }
+function pushSeg(list, p, q, w) {
+  const L = Math.hypot(q[0] - p[0], q[1] - p[1]); const n = Math.max(1, Math.ceil(L / 12));
+  for (let i = 0; i < n; i++) {
+    const a = [p[0] + ((q[0] - p[0]) * i) / n, p[1] + ((q[1] - p[1]) * i) / n], b = [p[0] + ((q[0] - p[0]) * (i + 1)) / n, p[1] + ((q[1] - p[1]) * (i + 1)) / n];
+    const k = chunkOf((a[0] + b[0]) / 2, (a[1] + b[1]) / 2); if (k) (C(k)[list] ||= []).push(r1(a[0]), r1(a[1]), r1(b[0]), r1(b[1]), r2(w));
+  }
+}
+const roadById = new Map(roadList.map((r) => [r.id, r]));
 let lampCount = 0;
 for (const r of roadList) {
   if (!r.drive || r.width < 6) continue;
@@ -223,31 +266,56 @@ for (const r of roadList) {
       for (let k = 1; k < lanesTotal; k++) dashed(-r.width / 2 + (k * r.width) / lanesTotal);
     }
     if (r.width >= 10) { solid(2, r.width / 2 - 0.3); solid(2, -r.width / 2 + 0.3); } // edge lines (white solid)
-    // street lamps on both sidewalks
+    const rank = RANK[r.base] || 0;
+    if (rank >= 3) { solid(3, r.width / 2 - 0.08); solid(3, -r.width / 2 + 0.08); } // red no-parking curb lines (紅線)
+    const sides = r.mg ? [1] : [1, -1]; // with a median the left side is the planted median, not a sidewalk
+    // street lamps
+    const lampS = [];
     if (r.sw >= 1.2) {
       for (let s = s0 + 4 + R() * 6; s < s1 - 3; s += 32) {
-        for (const side of [1, -1]) {
-          const p = at(s, side * (r.width / 2 + 0.6));
+        lampS.push(s);
+        for (const side of sides) {
+          const p = at(s, side * (r.width / 2 + 0.4));
           addPoint('lamps', p[0], p[1], Math.atan2(-nx * side, -nz * side)); lampCount++;
         }
       }
     }
-    // sidewalk trees on wide sidewalks
-    if (r.sw >= 3) {
-      for (let s = s0 + 9 + R() * 4; s < s1 - 4; s += 11) {
-        for (const side of [1, -1]) { const p = at(s, side * (r.width / 2 + r.sw * 0.55)); addPoint('trees', p[0], p[1], 0.8 + R() * 0.5); }
+    const nearLamp = (s) => lampS.some((l) => Math.abs(l - s) < 2.5);
+    // street trees (行道樹): dense, both sides on main roads; sparser on local streets
+    if (r.sw >= 3 || (rank >= 3 && r.sw > 0)) {
+      for (let s = s0 + 3 + R() * 3; s < s1 - 2; s += 7.5 + R() * 2) {
+        if (nearLamp(s)) continue;
+        for (const side of sides) { const p = at(s, side * (r.width / 2 + Math.min(1.0, r.sw * 0.4))); addPoint('trees', p[0], p[1], 0.95 + R() * 0.4); }
+      }
+      // continuous low hedge (綠籬) along the curb
+      if (r.sw >= 3) for (const side of sides) { const p = at(s0 + 1, side * (r.width / 2 + 1.0)), q = at(s1 - 1, side * (r.width / 2 + 1.0)); pushSeg('hg', p, q, 1.3); }
+    } else if (r.sw > 0) {
+      for (let s = s0 + 4 + R() * 6; s < s1 - 3; s += 10 + R() * 8) {
+        if (R() < 0.35 || nearLamp(s)) continue;
+        const side = R() < 0.5 ? 1 : -1, p = at(s, side * (r.width / 2 + 0.6)); addPoint('trees', p[0], p[1], 0.7 + R() * 0.35);
       }
     }
-    // scooters parked at road edge (local streets) — very Taiwanese
-    if ((r.base === 'residential' || r.base === 'tertiary' || r.base === 'unclassified') && L > 12) {
-      for (let s = s0 + 3; s < s1 - 3; s += 6 + R() * 18) {
-        if (R() < 0.45) continue;
-        const side = R() < 0.5 ? 1 : -1, n = 2 + Math.floor(R() * 6);
-        for (let k = 0; k < n && s + k * 0.9 < s1 - 2; k++) {
-          const p = at(s + k * 0.9, side * (r.width / 2 - 0.9));
-          addPoint('sc', p[0], p[1], Math.atan2(nx, nz) + (R() - 0.5) * 0.3, Math.floor(R() * 5));
+    // planted median: hedge + trees along its centre (emitted once per carriageway pair)
+    if (r.mg && (r.id < r.pair || !roadById.get(r.pair)?.mg)) {
+      const off = -(r.width / 2 + r.mg / 2);
+      if (r.mg >= 1.2) { const p = at(s0 + 1, off), q = at(s1 - 1, off); pushSeg('hg', p, q, Math.min(r.mg - 0.4, 2.5)); }
+      if (r.mg >= 2) for (let s = s0 + 5 + R() * 4; s < s1 - 3; s += 9 + R() * 3) { const p = at(s, off); addPoint('trees', p[0], p[1], 0.9 + R() * 0.4); }
+    }
+    // kerbside parking on local streets: parked cars or clusters of scooters (機車)
+    if ((r.base === 'residential' || r.base === 'tertiary' || r.base === 'unclassified') && !r.oneway && L > 12) {
+      for (const side of [1, -1]) {
+        for (let s = s0 + 3 + R() * 6; s < s1 - 5;) {
+          const roll = R();
+          if (roll < 0.35) { s += 6 + R() * 10; continue; }
+          if (roll < 0.75) { // parked car, parallel to the kerb
+            const p = at(s + 2.3, side * (r.width / 2 - 1.1));
+            addPoint('pc', p[0], p[1], Math.atan2(dx * side, dz * side), Math.floor(R() * 8)); s += 5.6 + R() * 1.5;
+          } else {
+            const n = 2 + Math.floor(R() * 6);
+            for (let k = 0; k < n && s + k * 0.9 < s1 - 2; k++) { const p = at(s + k * 0.9, side * (r.width / 2 - 0.9)); addPoint('sc', p[0], p[1], Math.atan2(nx, nz) + (R() - 0.5) * 0.3, Math.floor(R() * 5)); }
+            s += n * 0.9 + 1;
+          }
         }
-        s += n * 0.9;
       }
     }
   }
@@ -300,7 +368,6 @@ function areaType(t) {
   if (t.natural === 'water' || t.waterway === 'riverbank' || t.landuse === 'basin') return 'water';
   if (t.leisure === 'pitch') return 'pitch';
   if (t.leisure === 'track') return 'track';
-  if (['construction', 'brownfield', 'greenfield'].includes(t.landuse)) return 'dirt';
   if (t.amenity === 'parking' && t.parking !== 'underground') return 'parking';
   if (t.highway === 'pedestrian' && t.area === 'yes') return 'plaza';
   if (t.amenity === 'school' || t.amenity === 'university') return 'school';
@@ -360,15 +427,15 @@ for (const w of ways.values()) {
 // elevated rail (Taichung MRT Green Line viaduct)
 for (const w of ways.values()) {
   const t = w.tags || {};
-  if (!t.railway || t.bridge !== 'yes' || !['subway', 'light_rail', 'rail'].includes(t.railway)) continue;
+  if (!t.railway || !['yes', 'viaduct'].includes(t.bridge) || !['subway', 'light_rail', 'rail'].includes(t.railway)) continue;
   const pts = wayPts(w);
   for (let cx = 0; cx < N; cx++) for (let cz = 0; cz < N; cz++)
-    for (const piece of clipLine(pts, ...chunkRect(cx, cz))) C(`${cx}_${cz}`).rail.push({ w: 5, p: flat(piece) });
+    for (const piece of clipLine(pts, ...chunkRect(cx, cz))) C(`${cx}_${cz}`).rail.push({ w: 9.6, p: flat(piece) });
   let acc = 0;
   for (let i = 0; i < pts.length - 1; i++) {
     const [A, B] = [pts[i], pts[i + 1]]; const L = Math.hypot(B[0] - A[0], B[1] - A[1]);
-    for (let s = 30 - acc; s < L; s += 30) addPoint('pil', A[0] + ((B[0] - A[0]) * s) / L, A[1] + ((B[1] - A[1]) * s) / L, ang(B[0] - A[0], B[1] - A[1]));
-    acc = (acc + L) % 30;
+    for (let s = 32 - acc; s < L; s += 32) addPoint('pil', A[0] + ((B[0] - A[0]) * s) / L, A[1] + ((B[1] - A[1]) * s) / L, ang(B[0] - A[0], B[1] - A[1]));
+    acc = (acc + L) % 32;
   }
 }
 
@@ -604,7 +671,7 @@ for (const [k, c] of chunks) {
   stats.roads += c.roads?.length || 0; stats.areas += c.areas?.length || 0;
   stats.buildings += c.bld?.length || 0; stats.inferredBuildings += c.bld?.filter((b) => b.g).length || 0; stats.officialBuildings += c.bld?.filter((b) => b.v).length || 0;
   stats.lamps += (c.lamps?.length || 0) / 3; stats.trees += (c.trees?.length || 0) / 3; stats.scooters += (c.sc?.length || 0) / 4;
-  stats.trafficLights += (c.tl?.length || 0) / 4; stats.crosswalks += (c.cw?.length || 0) / 5;
+  stats.trafficLights += (c.tl?.length || 0) / 4; stats.parkedCars = (stats.parkedCars || 0) + (c.pc?.length || 0) / 4; stats.hedgeSegments = (stats.hedgeSegments || 0) + (c.hg?.length || 0) / 5; stats.crosswalks += (c.cw?.length || 0) / 5;
 }
 const manifest = {
   version: 1, region: REGION.id, name: REGION.name, center: REGION.center, halfSize: HALF, chunkSize: CS, grid: N,

@@ -105,14 +105,16 @@
   "buildings": 1443,
   "officialBuildings": 1428,
   "inferredBuildings": 0,
-  "areas": 119,
-  "lamps": 1166,
-  "trees": 1795,
-  "scooters": 2295,
+  "areas": 79,
+  "lamps": 974,
+  "trees": 2019,
+  "scooters": 1799,
   "trafficLights": 82,
-  "crosswalks": 216
+  "crosswalks": 216,
+  "parkedCars": 709,
+  "hedgeSegments": 1098
  },
- "builtAt": "2026-12-03",
+ "builtAt": "2026-12-04",
  "attribution": "地圖資料 © OpenStreetMap contributors，依 ODbL 授權 (openstreetmap.org/copyright)。建物輪廓與樓層：臺中市政府「臺中市114年建物成果資料」，依政府資料開放授權條款－第1版 (Open Government Data License, version 1.0)。建築外觀細節為程序化生成，非精確實景。",
  "sources": [
   {
