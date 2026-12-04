@@ -27,7 +27,7 @@ async function main() {
   scene.background = SKY;
   scene.fog = new THREE.Fog(SKY, 180, 600);
   const cam = new THREE.PerspectiveCamera(65, innerWidth / innerHeight, 0.4, 900);
-  scene.add(new THREE.HemisphereLight(0xdde9f5, 0x6b6550, 1.6));
+  scene.add(new THREE.HemisphereLight(0xdde9f5, 0x8f8a7c, 1.6));
   const sun = new THREE.DirectionalLight(0xfff2dd, 2.2);
   sun.castShadow = !LOW;
   sun.shadow.mapSize.set(2048, 2048);

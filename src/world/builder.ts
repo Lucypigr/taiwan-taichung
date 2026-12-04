@@ -60,9 +60,11 @@ export class GeoBuilder {
   }
 
   /** Flat ribbon along a polyline (flattened x,z array) — roads, sidewalks, rivers. */
-  ribbon(p: number[], half: number, y: number, color: THREE.Color) {
-    const n = p.length / 2; if (n < 2) return;
-    const L: V3[] = [], R: V3[] = [];
+  ribbon(p: number[], half: number, y: number, color: THREE.Color) { this.band(p, -half, half, y, color); }
+
+  /** Polyline offset edges (miter-joined). Positive offsets are to the right of travel (x east, z south). */
+  static offsets(p: number[], off: number, y: number): V3[] {
+    const n = p.length / 2, out: V3[] = [];
     for (let i = 0; i < n; i++) {
       const x = p[i * 2], z = p[i * 2 + 1];
       let nx = 0, nz = 0;
@@ -72,15 +74,30 @@ export class GeoBuilder {
         nx += -dz / l; nz += dx / l;
       }
       const l = Math.hypot(nx, nz) || 1; nx /= l; nz /= l;
-      // miter length correction
       let k = 1;
       if (i > 0 && i < n - 1) {
         const dx = p[i * 2 + 2] - p[i * 2], dz = p[i * 2 + 3] - p[i * 2 + 1]; const dl = Math.hypot(dx, dz) || 1;
-        const cos = (-dz / dl) * nx + (dx / dl) * nz; k = Math.min(2.5, 1 / Math.max(0.4, cos));
+        k = Math.min(2.5, 1 / Math.max(0.4, (-dz / dl) * nx + (dx / dl) * nz));
       }
-      L.push([x + nx * half * k, y, z + nz * half * k]); R.push([x - nx * half * k, y, z - nz * half * k]);
+      out.push([x + nx * off * k, y, z + nz * off * k]);
     }
+    return out;
+  }
+
+  /** Flat strip between two signed offsets a < b from the polyline. */
+  band(p: number[], a: number, b: number, y: number, color: THREE.Color) {
+    const n = p.length / 2; if (n < 2) return;
+    const L = GeoBuilder.offsets(p, b, y), R = GeoBuilder.offsets(p, a, y);
     for (let i = 0; i < n - 1; i++) this.quad(L[i], L[i + 1], R[i + 1], R[i], color, UP);
+  }
+
+  /** Vertical wall along a polyline offset (both faces). */
+  wallAlong(p: number[], off: number, y0: number, y1: number, color: THREE.Color) {
+    const B = GeoBuilder.offsets(p, off, y0);
+    for (let i = 0; i < B.length - 1; i++) {
+      const a = B[i], b = B[i + 1];
+      this.quad(a, b, [b[0], y1, b[2]], [a[0], y1, a[2]], color);
+    }
   }
 
   disc(x: number, z: number, r: number, y: number, color: THREE.Color, seg = 14) {

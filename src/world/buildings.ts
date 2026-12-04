@@ -3,7 +3,7 @@ import { GeoBuilder, rng, col, type V2, type V3 } from './builder';
 import type { BuildingData } from './types';
 import { FACADE_U, FACADE_V, SHOP_U, SHOP_V, GENERIC_SIGNS, SignAtlas } from './textures';
 
-export type Bucket = 'plain' | 'apt' | 'th' | 'glass' | 'ribbon' | 'shop' | 'sign';
+export type Bucket = 'plain' | 'apt' | 'th' | 'glass' | 'ribbon' | 'stone' | 'shop' | 'sign';
 export interface BuildCtx {
   b: Record<Bucket, GeoBuilder>;
   atlas: SignAtlas;
@@ -16,12 +16,14 @@ const pal = (a: string[]) => a.map((c) => col(c));
 const PAL = {
   th: pal(['#f3efe6', '#e8d9c4', '#d9e2e8', '#efe1d1', '#cfd8cf', '#f5f5f5', '#e3c9b5', '#c9cfd6', '#f0dccc', '#dcd3c0']),
   apt: pal(['#efe9df', '#e2ddd5', '#d8d2c8', '#c9c3b8', '#e8e2da', '#d6dde3', '#ece4d6', '#c7b9a6']),
+  // stone-clad residential towers, colours sampled from 七期 street photos
+  stone: pal(['#e9dfcb', '#e9dfcb', '#d9c6a5', '#d4d2cc', '#9a6a50', '#6e4a3a', '#a87262', '#c99a86', '#e4d8c0', '#cdb89a']),
   glass: pal(['#ffffff', '#e0ecf5', '#d5e0e8', '#f0f0f0', '#e6efe9']),
   ribbon: pal(['#f3e6cc', '#e9e2d0', '#f2d8c0', '#e6e6e6']),
   roof: pal(['#9c9c96', '#a8a49a', '#8f9296', '#b1aca2']),
   shed: pal(['#5a87b5', '#d9d9d9', '#4f9a8c', '#b9b9b9']),
 };
-const WHITE = col('#ffffff'), PILLAR = col('#d8d4cc'), CEIL = col('#bdb8ae'), TEMPLE_WALL = col('#b8433a'), TEMPLE_ROOF = col('#d9762b');
+const LOBBY = col('#c9d6de'), WHITE = col('#ffffff'), PILLAR = col('#d8d4cc'), CEIL = col('#bdb8ae'), TEMPLE_WALL = col('#b8433a'), TEMPLE_ROOF = col('#d9762b');
 
 export const toRing = (p: number[]) => { const r: number[][] = []; for (let i = 0; i < p.length; i += 2) r.push([p[i], p[i + 1]]); return r; };
 export const ringArea = (r: number[][]) => { let a = 0; for (let i = 0; i < r.length; i++) { const p = r[i], q = r[(i + 1) % r.length]; a += p[0] * q[1] - q[0] * p[1]; } return a / 2; };
@@ -32,7 +34,7 @@ function pip(p: number[], r: number[][]) {
   return c;
 }
 
-type Classified = { style: 'apt' | 'th' | 'glass' | 'ribbon' | 'plain'; tower: boolean; town: boolean; mall: boolean; temple: boolean; shed: boolean; tint: THREE.Color; roof: THREE.Color };
+type Classified = { style: 'apt' | 'th' | 'glass' | 'ribbon' | 'stone' | 'plain'; tower: boolean; town: boolean; mall: boolean; temple: boolean; shed: boolean; tint: THREE.Color; roof: THREE.Color };
 export function classify(d: BuildingData, A: number): Classified {
   const R = rng(Math.abs(d.id) * 7 + 13);
   const k = d.k, h = d.h;
@@ -44,7 +46,8 @@ export function classify(d: BuildingData, A: number): Classified {
   const town = !tower && !civic && !mall && h <= 19 && A < 450;
   let style: Classified['style'] = 'apt';
   if (temple || shed) style = 'plain';
-  else if (tower) style = R() < 0.65 ? 'glass' : 'apt';
+  else if (tower) style = R() < (['office', 'hotel', 'commercial', 'government'].includes(k) ? 0.75 : 0.12) ? 'glass' : 'stone';
+  else if (!civic && !mall && h >= 22) style = R() < 0.75 ? 'stone' : 'apt'; // mid-rise 華廈
   else if (civic || mall) style = 'ribbon';
   else if (town) style = h <= 18 && (d.g || R() < 0.7) ? 'th' : 'apt';
   const p = style === 'plain' ? (temple ? [TEMPLE_WALL] : PAL.shed) : PAL[style];
@@ -145,7 +148,10 @@ export function buildDetailed(d: BuildingData, ctx: BuildCtx) {
       ctx.b.plain.box(fA[0] + fu[0] * t - fout[0] * 0.25, GF / 2, fA[1] + fu[1] * t - fout[1] * 0.25, 0.25, GF / 2, 0.25, Math.atan2(-fu[1], fu[0]), PILLAR);
     }
   }
-  walls(ctx, gRing, 0, GF, (i) => (i === fe && shopFront ? { bucket: 'shop', color: WHITE, uv: 'shop' } : { bucket: upper, color: c.tint, uv: 'facade', vBase: GF }));
+  const lobby = c.tower || upper === 'stone';
+  walls(ctx, gRing, 0, GF, (i) => (i === fe && shopFront ? { bucket: 'shop', color: WHITE, uv: 'shop' }
+    : lobby ? { bucket: i === fe ? 'glass' : upper, color: i === fe ? LOBBY : c.tint, uv: 'facade', vBase: i === fe ? 0 : GF }
+    : { bucket: upper, color: c.tint, uv: 'facade', vBase: GF }));
 
   // ---- upper floors (with podium/tower split for high-rises) ----
   let topRing = ring, topY = h;
@@ -159,6 +165,22 @@ export function buildDetailed(d: BuildingData, ctx: BuildCtx) {
     const crown = scaleRing(topRing, 0.5);
     walls(ctx, crown, h, h + 3, () => ({ bucket: 'plain', color: c.roof, uv: 'none' }), false);
     ctx.b.plain.polygon(crown, h + 3, c.roof);
+  } else if (upper === 'stone' && h > 24) {
+    // stone tower: darker base course, slight setback for the top floors, cornice + crown frame
+    const base = c.tint.clone().multiplyScalar(0.8);
+    walls(ctx, ring, GF, GF + 3.3, fac('stone', base));
+    const sb = h - 6.6;
+    walls(ctx, ring, GF + 3.3, sb, fac('stone', c.tint));
+    roof(ctx, ring, sb, c.roof, false);
+    topRing = scaleRing(ring, 0.92);
+    walls(ctx, topRing, sb, h, fac('stone', c.tint.clone().multiplyScalar(1.04)));
+    const cornice = scaleRing(ring, 1.015);
+    walls(ctx, cornice, sb - 0.5, sb, () => ({ bucket: 'plain', color: base, uv: 'none' }), false);
+    if (A > 120) { // roof crown frame (造型屋頂)
+      const crown = scaleRing(topRing, 0.7), cc = base.clone().multiplyScalar(0.95);
+      walls(ctx, crown, h, h + 4.5, () => ({ bucket: 'plain', color: cc, uv: 'none' }), false);
+      ctx.b.plain.polygon(crown, h + 4.5, cc);
+    }
   } else {
     walls(ctx, ring, GF, h, fac(upper, c.tint));
   }
@@ -190,7 +212,7 @@ export function buildDetailed(d: BuildingData, ctx: BuildCtx) {
       const u = [(b[0] - a[0]) / L, (b[1] - a[1]) / L], o = [u[1], -u[0]];
       const floors = Math.floor((h - GF) / 3.3);
       for (let f = 0; f < floors && n < 40; f++) for (let s = 1.5; s < L - 1; s += 3) {
-        if (R() > 0.22) continue;
+        if (R() > (upper === 'stone' ? 0.06 : 0.22)) continue;
         ctx.ac.push(a[0] + u[0] * s + o[0] * 0.3, GF + f * 3.3 + 0.5, a[1] + u[1] * s + o[1] * 0.3, Math.atan2(o[0], o[1])); n++;
       }
     }

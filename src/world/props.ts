@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { GeoBuilder, col } from './builder';
 
 /** Low-poly prop geometries in local space (+z = facing direction). Built once, shared by all chunks. */
-export type PropKind = 'lamp' | 'tree' | 'scooter' | 'tlPole' | 'tlArm' | 'tlHead' | 'ac' | 'tank' | 'busstop' | 'pillar';
+export type PropKind = 'lamp' | 'tree' | 'treeTall' | 'treeFar' | 'car' | 'scooter' | 'tlPole' | 'tlArm' | 'tlHead' | 'ac' | 'tank' | 'busstop' | 'pillar';
 let geos: Record<PropKind, THREE.BufferGeometry> | null = null;
 
 export function propGeos() {
@@ -15,15 +15,35 @@ export function propGeos() {
   lamp.box(0, 8.9, 0.9, 0.06, 0.06, 0.9, 0, grey);
   lamp.box(0, 8.8, 1.8, 0.18, 0.1, 0.35, 0, col('#f4f1d0'));
 
-  const tree = G(); // trunk + faceted crown (榕樹/行道樹)
-  tree.cylinder(0, 0, 0, 0.18, 2.6, col('#6b4f36'), 5);
-  const crown = new THREE.IcosahedronGeometry(2.2, 0).toNonIndexed();
-  crown.scale(1, 0.85, 1); crown.translate(0, 3.9, 0); crown.computeVertexNormals();
-  const cp = crown.getAttribute('position'), cn = crown.getAttribute('normal');
-  for (let i = 0; i < cp.count; i += 3) {
-    const g = 0.75 + ((i * 7919) % 100) / 400; const c = col('#4c8a3c').multiplyScalar(g);
-    tree.tri([cp.getX(i), cp.getY(i), cp.getZ(i)], [cp.getX(i + 1), cp.getY(i + 1), cp.getZ(i + 1)], [cp.getX(i + 2), cp.getY(i + 2), cp.getZ(i + 2)], c, undefined, undefined, undefined, [cn.getX(i), cn.getY(i), cn.getZ(i)]);
-  }
+  // faceted crown blob with per-face shade variation
+  const blob = (g: GeoBuilder, x: number, y: number, z: number, r: number, sy: number, base: string, seed: number) => {
+    const ico = new THREE.IcosahedronGeometry(r, 0).toNonIndexed();
+    ico.scale(1, sy, 1); ico.translate(x, y, z); ico.computeVertexNormals();
+    const p = ico.getAttribute('position'), n = ico.getAttribute('normal');
+    for (let i = 0; i < p.count; i += 3) {
+      const c = col(base).multiplyScalar(0.78 + (((i + seed) * 7919) % 100) / 380);
+      g.tri([p.getX(i), p.getY(i), p.getZ(i)], [p.getX(i + 1), p.getY(i + 1), p.getZ(i + 1)], [p.getX(i + 2), p.getY(i + 2), p.getZ(i + 2)], c, undefined, undefined, undefined, [n.getX(i), n.getY(i), n.getZ(i)]);
+    }
+  };
+  const bark = col('#6a5b4b');
+  // broad street tree (樟樹/黑板樹-like): tall trunk, wide clustered canopy ~10 m
+  const tree = G();
+  tree.cylinder(0, 0, 0, 0.22, 5.2, bark, 5);
+  blob(tree, 0, 7.4, 0, 3.3, 0.78, '#4d8a3b', 1); blob(tree, 1.9, 6.5, 0.9, 2.4, 0.8, '#5a9442', 2); blob(tree, -1.7, 6.7, -1.1, 2.5, 0.8, '#457f35', 3);
+  // tall columnar tree (南洋杉/落羽松-like)
+  const treeTall = G();
+  treeTall.cylinder(0, 0, 0, 0.2, 3.5, bark, 5);
+  blob(treeTall, 0, 7.2, 0, 2.0, 2.3, '#3f7234', 4);
+  // far LOD: single blob
+  const treeFar = G();
+  treeFar.box(0, 2.5, 0, 0.2, 2.5, 0.2, 0, bark); blob(treeFar, 0, 7, 0, 3.2, 0.8, '#4b8539', 5);
+
+  const car = G(); // parked car, body tinted by instance colour (+z = front)
+  car.box(0, 0.62, 0, 0.88, 0.36, 2.15, 0, white);
+  car.box(0, 1.25, -0.2, 0.8, 0.3, 1.15, 0, col('#2a323a'));
+  car.box(0, 1.56, -0.2, 0.74, 0.02, 1.0, 0, white);
+  for (const [x, z] of [[0.82, 1.35], [-0.82, 1.35], [0.82, -1.35], [-0.82, -1.35]]) car.box(x, 0.33, z, 0.1, 0.33, 0.33, 0, dark);
+  car.box(0, 0.7, 2.16, 0.6, 0.08, 0.02, 0, col('#f2f0d8')); car.box(0, 0.75, -2.16, 0.7, 0.07, 0.02, 0, col('#b01e1e'));
 
   const sc = G(); // scooter (機車), body tinted by instance color
   sc.box(0, 0.3, 0.55, 0.05, 0.3, 0.3, 0, dark); sc.box(0, 0.3, -0.55, 0.05, 0.3, 0.3, 0, dark); // wheels
@@ -45,14 +65,17 @@ export function propGeos() {
   const tank = G(); tank.cylinder(0, 0, 0, 0.7, 0.4, col('#888'), 4); tank.cylinder(0, 0.4, 0, 0.6, 1.3, col('#c9ced4'), 8); // stainless water tank on stand
 
   const bs = G(); bs.cylinder(0, 0, 0, 0.05, 2.6, grey, 5); bs.box(0, 2.45, 0, 0.3, 0.25, 0.03, 0, col('#1e64b4'));
-  const pillar = G(); pillar.box(0, 4.7, 0, 1.1, 4.7, 1.1, 0, col('#c8c6c0')); pillar.box(0, 9.6, 0, 3.6, 0.3, 1.4, 0, col('#c8c6c0'));
+  const pillar = G(); pillar.cylinder(0, 0, 0, 1.05, 9.5, col('#bdbab2'), 10); pillar.box(0, 9.45, 0, 4.4, 0.55, 1.3, 0, col('#c4c1b9')); // MRT pier with T-cap
 
-  geos = { lamp: lamp.build(), tree: tree.build(), scooter: sc.build(), tlPole: tlPole.build(), tlArm: tlArm.build(), tlHead: tlHead.build(), ac: ac.build(), tank: tank.build(), busstop: bs.build(), pillar: pillar.build() };
+  geos = { lamp: lamp.build(), tree: tree.build(), treeTall: treeTall.build(), treeFar: treeFar.build(), car: car.build(), scooter: sc.build(), tlPole: tlPole.build(), tlArm: tlArm.build(), tlHead: tlHead.build(), ac: ac.build(), tank: tank.build(), busstop: bs.build(), pillar: pillar.build() };
   return geos;
 }
 
 const _o = new THREE.Object3D();
 const SCOOTER_COLORS = ['#e8e8e8', '#c43b3b', '#3a6fb7', '#2b2b2b', '#e6c229'].map((c) => new THREE.Color(c));
+// parked-car paint mix observed on 七期 streets: mostly white / silver / grey / black
+const CAR_COLORS = ['#f2f2f2', '#f2f2f2', '#c9ccd0', '#9aa0a6', '#3a3d42', '#1f2124', '#e9e6df', '#7d2a2a'].map((c) => new THREE.Color(c));
+export const carColor = (i: number) => CAR_COLORS[i % CAR_COLORS.length];
 
 /** Build one InstancedMesh from flat records. `stride` = values per instance. */
 export function instanced(kind: PropKind, data: number[] | undefined, stride: number, mat: THREE.Material,
