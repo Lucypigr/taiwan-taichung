@@ -6,11 +6,14 @@ import { Input } from './input';
 import { CameraRig } from './camera';
 import { Player } from './player';
 import { Vehicle } from './vehicle';
+import { isTouch, TouchControls, goFullscreenLandscape } from './touch';
 
 const REGION = 'qiqi';
 const DATA_URL = `${import.meta.env.BASE_URL}data/${REGION}`; // relative base -> works on GitHub Pages sub-paths
 const params = new URLSearchParams(location.search);
 const LOW = params.has('low');
+const TOUCH = isTouch();
+if (TOUCH) document.body.classList.add('touch');
 
 const $ = (id: string) => document.getElementById(id)!;
 
@@ -19,7 +22,7 @@ async function main() {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: !LOW, powerPreference: 'high-performance' });
   renderer.setPixelRatio(Math.min(devicePixelRatio, LOW ? 1 : 1.5));
   renderer.setSize(innerWidth, innerHeight);
-  renderer.shadowMap.enabled = !LOW;
+  renderer.shadowMap.enabled = !LOW && !TOUCH; // phones: no shadow pass
   renderer.shadowMap.type = THREE.PCFShadowMap;
 
   const scene = new THREE.Scene();
@@ -29,7 +32,7 @@ async function main() {
   const cam = new THREE.PerspectiveCamera(65, innerWidth / innerHeight, 0.4, 900);
   scene.add(new THREE.HemisphereLight(0xdde9f5, 0x8f8a7c, 1.6));
   const sun = new THREE.DirectionalLight(0xfff2dd, 2.2);
-  sun.castShadow = !LOW;
+  sun.castShadow = !LOW && !TOUCH;
   sun.shadow.mapSize.set(2048, 2048);
   const S = 70; Object.assign(sun.shadow.camera, { left: -S, right: S, top: S, bottom: -S, near: 1, far: 400 });
   sun.shadow.bias = -0.0005; sun.shadow.normalBias = 0.4;
@@ -44,6 +47,7 @@ async function main() {
   const physics = await Physics.create(manifest.halfSize);
   const chunks = new ChunkManager(scene, manifest, DATA_URL, physics);
   const input = new Input(canvas);
+  const touch = TOUCH ? new TouchControls(input) : null;
   const rig = new CameraRig(cam, physics);
 
   const spawn = new THREE.Vector3(manifest.spawn.x, 0, manifest.spawn.z);
@@ -61,7 +65,7 @@ async function main() {
 
   const start = $('start') as HTMLButtonElement;
   start.disabled = false; start.textContent = '點擊開始';
-  start.onclick = () => { $('overlay').classList.add('hidden'); input.lock(); };
+  start.onclick = () => { $('overlay').classList.add('hidden'); if (touch) goFullscreenLandscape(); else input.lock(); };
   (window as any).__game = { scene, physics, chunks, player, cars, cam, renderer, get driving() { return driving; }, input };
 
   const clock = new THREE.Clock();
@@ -94,6 +98,7 @@ async function main() {
 
     // ---- fixed-step simulation ----
     acc += dt;
+    const stepped = acc >= STEP;
     while (acc >= STEP) {
       if (driving) {
         driving.drive({
@@ -129,10 +134,14 @@ async function main() {
       const st = chunks.stats, info = renderer.info.render;
       $('loc').textContent = chunks.roadNameAt(focus) || manifest.name;
       $('stats').textContent = `FPS ${fps} · draw ${info.calls} · tris ${(info.triangles / 1000).toFixed(0)}k\nchunks ${st.loaded} (detail ${st.detail}) · colliders ${physics.colliderChunks}\nx ${focus.x.toFixed(0)} z ${focus.z.toFixed(0)}`;
-      $('prompt').textContent = driving ? '按 F 下車 · 空白鍵煞車' + (driving.flipped ? ' · 按 R 扶正' : '') : nearestCar() ? '按 F 上車' : '';
+      const near = !driving && !!nearestCar();
+      if (touch) {
+        touch.update({ driving: !!driving, nearCar: near, canReset: !!driving?.flipped });
+        $('prompt').textContent = driving?.flipped ? '車子翻了，按「扶正」' : near ? '按「上車」' : '';
+      } else $('prompt').textContent = driving ? '按 F 下車 · 空白鍵煞車' + (driving.flipped ? ' · 按 R 扶正' : '') : near ? '按 F 上車' : '';
       $('speed').textContent = driving ? `${Math.abs(driving.speed * 3.6).toFixed(0)} km/h` : '';
     }
-    input.endFrame();
+    input.endFrame(stepped);
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);

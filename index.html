@@ -2,7 +2,10 @@
 <html lang="zh-Hant">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="theme-color" content="#1a2430" />
   <title>台中七期 3D 開放世界 (MVP)</title>
   <link rel="stylesheet" href="./src/style.css" />
 </head>
@@ -19,7 +22,7 @@
     <div class="card">
       <h1>台中七期 · 市政路</h1>
       <p class="sub">以 OpenStreetMap 真實道路與建築資料生成的 Low-poly 開放世界 (MVP)</p>
-      <table>
+      <table class="kb">
         <tr><td>WASD</td><td>移動 / 駕駛</td></tr>
         <tr><td>滑鼠</td><td>轉動視角（點擊畫面鎖定游標）</td></tr>
         <tr><td>Shift</td><td>奔跑</td></tr>
@@ -28,10 +31,18 @@
         <tr><td>滾輪</td><td>鏡頭遠近</td></tr>
         <tr><td>R</td><td>車輛翻覆時扶正</td></tr>
       </table>
+      <table class="tc">
+        <tr><td>左側拖曳</td><td>移動 / 駕駛（推到底＝奔跑）</td></tr>
+        <tr><td>右側滑動</td><td>轉動視角</td></tr>
+        <tr><td>跳 / 煞車</td><td>跳躍；開車時為煞車</td></tr>
+        <tr><td>上車 / 下車</td><td>靠近車子時出現</td></tr>
+        <tr><td>＋ / －</td><td>鏡頭遠近</td></tr>
+      </table>
       <button id="start" disabled>載入中…</button>
       <p class="note">道路來自 OpenStreetMap；建物輪廓與樓層數來自臺中市政府開放資料。建築外觀細節（窗戶、招牌、騎樓等）為程序化生成，並非精確實景還原。</p>
     </div>
   </div>
+  <div id="rotate"><div>📱↻</div><p>請將手機橫放遊玩</p></div>
   <script type="module" src="./src/main.ts"></script>
 </body>
 </html>

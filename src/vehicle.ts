@@ -98,7 +98,8 @@ export class Vehicle {
       this.ctrl.setWheelEngineForce(i, i >= 2 ? engine : 0);
       this.ctrl.setWheelBrake(i, brake);
     }
-    if (engine !== 0 || inp.steer !== 0) this.body.wakeUp();
+    // wake on any input: a sleeping car keeps a stale small speed that would otherwise only ever brake
+    if (inp.throttle !== 0 || inp.steer !== 0) this.body.wakeUp();
   }
 
   /** Must be called before world.step(). */
