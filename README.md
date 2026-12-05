@@ -48,6 +48,8 @@ node tests/touch-smoke.mjs   # 手機橫屏觸控測試（模擬 Pixel 7）
 ```bash
 npm run data:fetch   # 一次性從 Overpass API 分 16 塊下載所需的 OSM 圖徵到 data/raw（不納入版控）
 npm run data:gov     # 一次性下載臺中市建物圖資（約 78 MB，需 7z 解壓），裁切本區 → data/sources/*.json.gz（納入版控）
+npm run data:ortho   # 一次性下載國土測繪中心正射影像圖磚（z18，約 1,400 張，存 data/raw 不納入版控），
+                     # 取樣屋頂顏色與樹冠位置 → data/sources/<region>_ortho.json.gz（只存數字，納入版控）
 npm run data:build   # 合併、清理、投影、切塊 → public/data/<region>/
 ```
 
@@ -59,7 +61,7 @@ npm run data:build   # 合併、清理、投影、切塊 → public/data/<region
 
 ```
 scripts/        OSM 下載與轉換（道路、建築、綠地、河川、標線、斑馬線、紅綠燈、路燈、行道樹、機車）
-src/world/      程序化城市：builder（幾何）、buildings（台灣建築樣式）、props（Instanced 街道物件）、
+src/world/      程序化城市：builder（幾何）、buildings（台灣建築樣式）、landmarks（手工地標模型）、props（Instanced 街道物件）、
                 chunk（單一區塊）、chunkManager（動態載入 / LOD / 碰撞體按需建立）、textures（Canvas 程序化貼圖）
 src/physics.ts  Rapier 世界、區塊碰撞體
 src/player.ts   第三人稱角色（KinematicCharacterController）
@@ -77,7 +79,13 @@ src/camera.ts   第三人稱鏡頭（含碰撞縮短）
 - **建物輪廓與樓層數**：臺中市政府「臺中市114年建物成果資料」（[data.gov.tw 資料集 169806](https://data.gov.tw/dataset/169806)），
   依[政府資料開放授權條款－第1版](https://data.gov.tw/license)使用。本區約 72,000 棟，取代 OSM 輪廓與推估建築。
   OSM 有而官方圖資沒有的建物（較新落成的大樓、捷運高架車站）仍保留 OSM 版本。
-- **程序化生成**（非精確實景）：建築外觀（窗戶、顏色、騎樓、鐵窗）、招牌類別、冷氣機、水塔、頂樓加蓋、機車與路燈配置。
+- **屋頂顏色與樹木位置**：內政部國土測繪中心「臺灣通用電子地圖正射影像」（[maps.nlsc.gov.tw](https://maps.nlsc.gov.tw/)），
+  依[政府資料開放授權條款－第1版](https://data.gov.tw/license)使用。以 z18（約 0.55 m/像素）影像取樣每棟建物的屋頂中位色（約 69,000 棟），
+  並以植被指數＋紋理辨識樹冠、轉成約 39,000 棵樹的位置；影像本身不放進 repo 或遊戲，只保存取樣後的數字。
+- **地標**（`src/world/landmarks.ts`）：臺中國家歌劇院、臺中市政府、市議會、新光三越、大遠百、老虎城、林酒店、寶輝秋紅谷、
+  勤美洲際酒店、勤美誠品綠園道、廣三SOGO、金典酒店、長榮桂冠、萬和宮、國立臺灣美術館、大墩文化中心、科博館與熱帶雨林溫室、
+  圓滿戶外劇場、IKEA、家樂福與捷運綠線高架車站，依 OSM / 官方圖資的真實輪廓手工做成 low-poly 造型（外觀為簡化詮釋，非精確模型）。
+- **程序化生成**（非精確實景）：建築外觀（窗戶、牆面顏色、騎樓、鐵窗）、招牌類別、冷氣機、水塔、頂樓加蓋、機車與路燈配置。
   沒有官方圖資的區域，仍會依 landuse 區塊推估建築（`g:1`）。
 - 所有貼圖皆為執行時 Canvas 程序化產生，無外部美術素材。
 - **街景風格參考**：分隔島植栽、行道樹密度、石材住宅大樓配色、紅線與路邊停車等規則，是對照 [Mapillary](https://www.mapillary.com/) 街景照片（CC BY-SA）人工歸納而來。
