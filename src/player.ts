@@ -54,7 +54,8 @@ export class Player {
     const right = new THREE.Vector3(-camForward.z, 0, camForward.x);
     const move = camForward.clone().multiplyScalar(f).addScaledVector(right, s);
     const running = input.down('ShiftLeft') || input.down('ShiftRight');
-    const speed = running ? 8 : 4;
+    const mag = Math.min(1, move.length()); // analog stick: partial deflection walks slower
+    const speed = (running ? 8 : 4) * Math.max(0.35, mag);
     if (move.lengthSq() > 0) {
       move.normalize();
       const target = Math.atan2(move.x, move.z);
