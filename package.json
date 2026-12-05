@@ -10,6 +10,7 @@
     "data:fetch": "node scripts/fetch-osm.mjs",
     "test": "node tests/data.test.mjs && node tests/vehicle.test.mjs",
     "data:gov": "node scripts/fetch-gov.mjs",
+    "data:ortho": "node scripts/fetch-ortho.mjs && node scripts/sample-ortho.mjs",
     "data:build": "node scripts/build-map.mjs"
   },
   "dependencies": {
@@ -18,6 +19,7 @@
   },
   "devDependencies": {
     "@types/three": "^0.187.0",
+    "jpeg-js": "^0.4.4",
     "typescript": "^7.0.2",
     "vite": "^8.4.1"
   }

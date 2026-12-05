@@ -1,7 +1,7 @@
 /** Chunk data format produced by scripts/build-map.mjs (coordinates in meters, x=east, z=south). */
 export interface RoadData { t: string; w: number; p: number[]; s?: number; n?: string; o?: 1; mg?: number } // mg: planted median width on the left
 export interface AreaData { t: string; p: number[] }
-export interface BuildingData { id: number; h: number; mh?: number; p: number[]; k: string; fe: number; n?: string; g?: 1; v?: 1; s?: string[] } // g: inferred, v: official footprint
+export interface BuildingData { id: number; h: number; mh?: number; p: number[]; k: string; fe: number; n?: string; g?: 1; v?: 1; s?: string[]; rc?: number; lm?: string } // g: inferred, v: official footprint, rc: roof colour sampled from aerial imagery, lm: hand-modelled landmark style
 export interface ChunkData {
   roads?: RoadData[];
   areas?: AreaData[];

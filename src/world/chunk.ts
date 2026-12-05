@@ -5,6 +5,7 @@ import { getMats } from './materials';
 import { buildDetailed, buildFar, type Bucket, type BuildCtx } from './buildings';
 import { instanced, scooterColor, carColor } from './props';
 import { SignAtlas } from './textures';
+import { buildLandmark, buildLandmarkFar } from './landmarks';
 
 const C = {
   // palette sampled from 2026 street-level imagery of 七期 (Mapillary)
@@ -107,7 +108,10 @@ export class Chunk {
     const grp = new THREE.Group(); grp.name = `detail-${this.key}`;
     const b = { plain: new GeoBuilder(), apt: new GeoBuilder(), th: new GeoBuilder(), glass: new GeoBuilder(), ribbon: new GeoBuilder(), stone: new GeoBuilder(), shop: new GeoBuilder(), sign: new GeoBuilder() } as Record<Bucket, GeoBuilder>;
     const ctx: BuildCtx = { b, atlas: new SignAtlas(), ac: [], tanks: [], col: { v: [], i: [] } };
-    for (const bd of d.bld ?? []) buildDetailed(bd, ctx);
+    const blds = d.bld ?? [];
+    const done = new Set<typeof blds[number]>();
+    for (const bd of blds) if (bd.lm && buildLandmark(bd, ctx)) done.add(bd); // landmarks first so they always get sign atlas slots
+    for (const bd of blds) if (!done.has(bd)) buildDetailed(bd, ctx);
     this.mesh(b.plain, M.plain, grp, true);
     for (const k of ['apt', 'th', 'glass', 'ribbon', 'stone'] as const) this.mesh(b[k], M.facade[k], grp, true);
     this.mesh(b.shop, M.shop, grp);
@@ -157,7 +161,7 @@ export class Chunk {
   buildFar() {
     if (this.far) return;
     const g = new GeoBuilder();
-    for (const bd of this.data.bld ?? []) buildFar(bd, g);
+    for (const bd of this.data.bld ?? []) if (!buildLandmarkFar(bd, g)) buildFar(bd, g);
     this.far = new THREE.Group(); this.far.name = `far-${this.key}`;
     this.mesh(g, getMats().plain, this.far);
     const ft = instanced('treeFar', this.data.trees, 3, getMats().prop, (o, r) => { o.position.set(r[0], 0, r[1]); o.scale.setScalar(r[2]); });

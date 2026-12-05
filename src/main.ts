@@ -46,7 +46,8 @@ async function main() {
   addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); cam.aspect = innerWidth / innerHeight; cam.updateProjectionMatrix(); });
 
   const manifest = (await (await fetch(`${DATA_URL}/manifest.json`)).json()) as Manifest;
-  const govSrc = (manifest.sources ?? []).map((s) => ` · 建物：<a href="${s.url}" target="_blank" rel="noopener">${s.publisher}</a>（政府資料開放授權）`).join('');
+  const srcs = manifest.sources ?? [];
+  const govSrc = srcs.length ? ` · 政府開放資料：${srcs.map((s) => `<a href="${s.url}" target="_blank" rel="noopener">${s.publisher}</a>`).join('、')}（政府資料開放授權條款）` : '';
   $('attr').innerHTML = `地圖資料 © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors (ODbL)${govSrc} · 建築外觀為程序化生成`;
   const physics = await Physics.create(manifest.halfSize);
   const chunks = new ChunkManager(scene, manifest, DATA_URL, physics);

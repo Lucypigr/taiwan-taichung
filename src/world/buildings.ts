@@ -27,14 +27,25 @@ const LOBBY = col('#c9d6de'), WHITE = col('#ffffff'), PILLAR = col('#d8d4cc'), C
 
 export const toRing = (p: number[]) => { const r: number[][] = []; for (let i = 0; i < p.length; i += 2) r.push([p[i], p[i + 1]]); return r; };
 export const ringArea = (r: number[][]) => { let a = 0; for (let i = 0; i < r.length; i++) { const p = r[i], q = r[(i + 1) % r.length]; a += p[0] * q[1] - q[0] * p[1]; } return a / 2; };
-const centroid = (r: number[][]) => { let x = 0, z = 0; for (const p of r) { x += p[0]; z += p[1]; } return [x / r.length, z / r.length]; };
-function pip(p: number[], r: number[][]) {
+export const centroid = (r: number[][]) => { let x = 0, z = 0; for (const p of r) { x += p[0]; z += p[1]; } return [x / r.length, z / r.length]; };
+export function pip(p: number[], r: number[][]) {
   let c = false;
   for (let i = 0, j = r.length - 1; i < r.length; j = i++) { const a = r[i], b = r[j]; if ((a[1] > p[1]) !== (b[1] > p[1]) && p[0] < ((b[0] - a[0]) * (p[1] - a[1])) / (b[1] - a[1]) + a[0]) c = !c; }
   return c;
 }
 
-type Classified = { style: 'apt' | 'th' | 'glass' | 'ribbon' | 'stone' | 'plain'; tower: boolean; town: boolean; mall: boolean; temple: boolean; shed: boolean; tint: THREE.Color; roof: THREE.Color };
+type Classified = { style: 'apt' | 'th' | 'glass' | 'ribbon' | 'stone' | 'plain'; tower: boolean; town: boolean; mall: boolean; temple: boolean; shed: boolean; tint: THREE.Color; roof: THREE.Color; metalRoof: boolean };
+const _hsl = { h: 0, s: 0, l: 0 };
+/** Roof colour measured from the orthophoto, de-hazed a little (the mosaic has a warm cast). */
+function roofFromPhoto(rgb: number) {
+  const c = new THREE.Color().setRGB(((rgb >> 16) & 255) / 255, ((rgb >> 8) & 255) / 255, (rgb & 255) / 255, THREE.SRGBColorSpace);
+  c.getHSL(_hsl); return c.setHSL(_hsl.h, _hsl.s * 0.8, Math.min(0.85, _hsl.l * 1.08));
+}
+/** Saturated blue / teal / green sheet-metal roofs = rooftop additions (頂樓加蓋) or steel sheds. */
+function isMetalSheet(rgb: number) {
+  const c = new THREE.Color().setRGB(((rgb >> 16) & 255) / 255, ((rgb >> 8) & 255) / 255, (rgb & 255) / 255, THREE.SRGBColorSpace);
+  c.getHSL(_hsl); return _hsl.s > 0.22 && _hsl.h > 0.42 && _hsl.h < 0.7 && _hsl.l > 0.2;
+}
 export function classify(d: BuildingData, A: number): Classified {
   const R = rng(Math.abs(d.id) * 7 + 13);
   const k = d.k, h = d.h;
@@ -51,11 +62,12 @@ export function classify(d: BuildingData, A: number): Classified {
   else if (civic || mall) style = 'ribbon';
   else if (town) style = h <= 18 && (d.g || R() < 0.7) ? 'th' : 'apt';
   const p = style === 'plain' ? (temple ? [TEMPLE_WALL] : PAL.shed) : PAL[style];
-  return { style, tower, town, mall, temple, shed, tint: p[Math.floor(R() * p.length)], roof: PAL.roof[Math.floor(R() * PAL.roof.length)] };
+  const roofC = d.rc !== undefined ? roofFromPhoto(d.rc) : null;
+  return { style, tower, town, mall, temple, shed, tint: shed && roofC ? roofC.clone().multiplyScalar(0.95) : p[Math.floor(R() * p.length)], roof: roofC ?? PAL.roof[Math.floor(R() * PAL.roof.length)], metalRoof: d.rc !== undefined && isMetalSheet(d.rc) };
 }
 
 /** Wall loop around a ring between y0..y1. `pick` chooses material bucket per edge. */
-function walls(ctx: BuildCtx, ring: number[][], y0: number, y1: number, pick: (i: number) => { bucket: Bucket; color: THREE.Color; uv: 'facade' | 'shop' | 'none'; vBase?: number }, collide = true) {
+export function walls(ctx: BuildCtx, ring: number[][], y0: number, y1: number, pick: (i: number) => { bucket: Bucket; color: THREE.Color; uv: 'facade' | 'shop' | 'none'; vBase?: number }, collide = true) {
   let dist = 0;
   for (let i = 0; i < ring.length; i++) {
     const A = ring[i], B = ring[(i + 1) % ring.length];
@@ -79,7 +91,7 @@ function walls(ctx: BuildCtx, ring: number[][], y0: number, y1: number, pick: (i
     dist += L;
   }
 }
-function roof(ctx: BuildCtx, ring: number[][], y: number, color: THREE.Color, collide = true) {
+export function roof(ctx: BuildCtx, ring: number[][], y: number, color: THREE.Color, collide = true) {
   ctx.b.plain.polygon(ring, y, color, true);
   if (collide) {
     const contour = ring.map((p) => new THREE.Vector2(p[0], p[1]));
@@ -90,7 +102,7 @@ function roof(ctx: BuildCtx, ring: number[][], y: number, color: THREE.Color, co
     for (const t of tris) ctx.col.i.push(n + t[0], n + t[1], n + t[2]);
   }
 }
-const scaleRing = (ring: number[][], s: number) => { const c = centroid(ring); return ring.map((p) => [c[0] + (p[0] - c[0]) * s, c[1] + (p[1] - c[1]) * s]); };
+export const scaleRing = (ring: number[][], s: number) => { const c = centroid(ring); return ring.map((p) => [c[0] + (p[0] - c[0]) * s, c[1] + (p[1] - c[1]) * s]); };
 
 /** Detailed (near LOD) building. */
 export function buildDetailed(d: BuildingData, ctx: BuildCtx) {
@@ -195,13 +207,14 @@ export function buildDetailed(d: BuildingData, ctx: BuildCtx) {
       if (pip(p, topRing)) ctx.tanks.push(p[0], topY, p[1], 0.8 + R() * 0.5);
     }
   }
-  if (c.town && R() < 0.2 && A > 40) {
+  if ((d.rc !== undefined ? c.metalRoof && h < 24 : c.town && R() < 0.2) && A > 40) {
     // oriented box aligned to the front edge, scaled into the footprint
     let umin = 1e9, umax = -1e9, vmin = 1e9, vmax = -1e9;
     for (const p of ring) { const u = (p[0] - ct[0]) * fu[0] + (p[1] - ct[1]) * fu[1], v = (p[0] - ct[0]) * fout[0] + (p[1] - ct[1]) * fout[1]; umin = Math.min(umin, u); umax = Math.max(umax, u); vmin = Math.min(vmin, v); vmax = Math.max(vmax, v); }
-    const hu = (umax - umin) * 0.3, hv = (vmax - vmin) * 0.22, cu = (umax + umin) / 2, cv = (vmax + vmin) / 2 - (vmax - vmin) * 0.15;
+    const k = c.metalRoof ? 0.42 : 0.3; // a photo-detected sheet-metal addition covers most of the roof
+    const hu = (umax - umin) * k, hv = (vmax - vmin) * (c.metalRoof ? 0.38 : 0.22), cu = (umax + umin) / 2, cv = (vmax + vmin) / 2 - (vmax - vmin) * (c.metalRoof ? 0.05 : 0.15);
     const cx = ct[0] + fu[0] * cu + fout[0] * cv, cz = ct[1] + fu[1] * cu + fout[1] * cv;
-    if (pip([cx, cz], ring) && hu > 1 && hv > 1) ctx.b.plain.box(cx, topY + 1.3, cz, hu, 1.3, hv, Math.atan2(-fu[1], fu[0]), PAL.shed[Math.floor(R() * 4)]);
+    if (pip([cx, cz], ring) && hu > 1 && hv > 1) ctx.b.plain.box(cx, topY + 1.3, cz, hu, 1.3, hv, Math.atan2(-fu[1], fu[0]), c.metalRoof ? c.roof : PAL.shed[Math.floor(R() * 4)]);
   }
 
   // ---- AC outdoor units on walls (冷氣室外機) ----

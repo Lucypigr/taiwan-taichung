@@ -1637,12 +1637,12 @@
  ],
  "stats": {
   "roads": 12837,
-  "buildings": 72433,
-  "officialBuildings": 72130,
+  "buildings": 72423,
+  "officialBuildings": 72112,
   "inferredBuildings": 0,
   "areas": 2002,
   "lamps": 23438,
-  "trees": 47945,
+  "trees": 39559,
   "scooters": 52230,
   "trafficLights": 1704,
   "crosswalks": 4912,
@@ -1658,6 +1658,12 @@
    "publisher": "臺中市政府",
    "url": "https://data.gov.tw/dataset/169806",
    "license": "政府資料開放授權條款－第1版 (Open Government Data License, version 1.0)"
+  },
+  {
+   "name": "臺灣通用電子地圖正射影像（屋頂顏色、樹木位置取樣）",
+   "publisher": "內政部國土測繪中心",
+   "url": "https://maps.nlsc.gov.tw/",
+   "license": "政府資料開放授權條款－第1版"
   }
  ]
 }
