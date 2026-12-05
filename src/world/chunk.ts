@@ -127,6 +127,7 @@ export class Chunk {
     const placeTree = (o: THREE.Object3D, r: number[], i: number) => { o.position.set(r[0], 0, r[1]); o.scale.set(r[2], r[2] * (0.9 + (i % 5) * 0.05), r[2]); o.rotation.y = i * 1.7; return tint(i); };
     add(instanced('tree', broad, 3, P, placeTree));
     add(instanced('treeTall', tall, 3, P, placeTree));
+    add(instanced('bush', d.bu, 3, P, (o, r, i) => { o.position.set(r[0], 0, r[1]); o.scale.set(r[2], r[2] * (0.8 + (i % 4) * 0.12), r[2]); o.rotation.y = i * 2.3; return tint(i * 3); }));
     add(instanced('car', d.pc, 4, P, (o, r) => { o.position.set(r[0], 0, r[1]); o.rotation.y = r[2]; return carColor(r[3]); }));
     // hedges (綠籬) along kerbs and medians, merged into one mesh
     const hg = d.hg ?? [];

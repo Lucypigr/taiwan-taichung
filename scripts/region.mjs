@@ -1,11 +1,11 @@
-// MVP test region: ~1 km² around 市政路, 台中七期 (Xitun District).
+// Playable region: 5 km x 5 km around 台中七期, spanning 西屯 (north to 逢甲) and 南屯 (south to 南屯老街/萬和宮).
 // Change this file (or add more regions) to expand coverage.
 export const REGION = {
-  id: 'qiqi',
-  name: '台中七期 市政路周邊',
-  center: { lat: 24.1570, lon: 120.6440 },
-  halfSizeM: 500, // 1000 m x 1000 m
-  chunkSize: 125, // meters per chunk (8 x 8 chunks)
+  id: 'taichung',
+  name: '台中 西屯・南屯',
+  center: { lat: 24.1575, lon: 120.6445 },
+  halfSizeM: 2500, // 5000 m x 5000 m
+  chunkSize: 125, // meters per chunk (40 x 40 chunks)
 };
 
 const R = 6378137;

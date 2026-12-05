@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { GeoBuilder, col } from './builder';
 
 /** Low-poly prop geometries in local space (+z = facing direction). Built once, shared by all chunks. */
-export type PropKind = 'lamp' | 'tree' | 'treeTall' | 'treeFar' | 'car' | 'scooter' | 'tlPole' | 'tlArm' | 'tlHead' | 'ac' | 'tank' | 'busstop' | 'pillar';
+export type PropKind = 'lamp' | 'tree' | 'treeTall' | 'treeFar' | 'bush' | 'car' | 'scooter' | 'tlPole' | 'tlArm' | 'tlHead' | 'ac' | 'tank' | 'busstop' | 'pillar';
 let geos: Record<PropKind, THREE.BufferGeometry> | null = null;
 
 export function propGeos() {
@@ -38,6 +38,10 @@ export function propGeos() {
   const treeFar = G();
   treeFar.box(0, 2.5, 0, 0.2, 2.5, 0.2, 0, bark); blob(treeFar, 0, 7, 0, 3.2, 0.8, '#4b8539', 5);
 
+  // shrub clump (灌木) for planted medians: two overlapping low blobs
+  const bush = G();
+  blob(bush, 0, 0.55, 0, 0.85, 0.75, '#4a8a36', 6); blob(bush, 0.55, 0.45, 0.25, 0.6, 0.8, '#5c9a3e', 7);
+
   const car = G(); // parked car, body tinted by instance colour (+z = front)
   car.box(0, 0.62, 0, 0.88, 0.36, 2.15, 0, white);
   car.box(0, 1.25, -0.2, 0.8, 0.3, 1.15, 0, col('#2a323a'));
@@ -67,7 +71,7 @@ export function propGeos() {
   const bs = G(); bs.cylinder(0, 0, 0, 0.05, 2.6, grey, 5); bs.box(0, 2.45, 0, 0.3, 0.25, 0.03, 0, col('#1e64b4'));
   const pillar = G(); pillar.cylinder(0, 0, 0, 1.05, 9.5, col('#bdbab2'), 10); pillar.box(0, 9.45, 0, 4.4, 0.55, 1.3, 0, col('#c4c1b9')); // MRT pier with T-cap
 
-  geos = { lamp: lamp.build(), tree: tree.build(), treeTall: treeTall.build(), treeFar: treeFar.build(), car: car.build(), scooter: sc.build(), tlPole: tlPole.build(), tlArm: tlArm.build(), tlHead: tlHead.build(), ac: ac.build(), tank: tank.build(), busstop: bs.build(), pillar: pillar.build() };
+  geos = { lamp: lamp.build(), tree: tree.build(), treeTall: treeTall.build(), treeFar: treeFar.build(), bush: bush.build(), car: car.build(), scooter: sc.build(), tlPole: tlPole.build(), tlArm: tlArm.build(), tlHead: tlHead.build(), ac: ac.build(), tank: tank.build(), busstop: bs.build(), pillar: pillar.build() };
   return geos;
 }
 

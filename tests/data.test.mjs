@@ -1,6 +1,7 @@
 // Validates the generated map data in public/data (structure, bounds, real-road presence).
 import { readFileSync, existsSync } from 'node:fs';
-const dir = 'public/data/qiqi';
+import { REGION } from '../scripts/region.mjs';
+const dir = `public/data/${REGION.id}`;
 let fails = 0; const ok = (c, m) => { console.log(c ? 'PASS' : 'FAIL', m); if (!c) fails++; };
 const m = JSON.parse(readFileSync(`${dir}/manifest.json`, 'utf8'));
 ok(m.chunks.length > 0 && m.chunkSize > 0, `manifest has ${m.chunks.length} chunks`);
@@ -23,9 +24,9 @@ for (const k of m.chunks) {
 }
 ok(bad === 0, `all geometry finite and clipped to its chunk (bad=${bad})`);
 ok(roads > 100, `roads: ${roads}`);
-ok(blds > 1000 && real > 1000, `buildings: ${blds} (${real} real: official or OSM, ${blds - real} inferred)`);
-for (const n of ['市政路', '文心路一段', '惠中路一段']) ok(names.has(n), `real road present: ${n}`);
-ok(m.stats.officialBuildings > 1000 && m.stats.inferredBuildings === 0, `official footprints used (${m.stats.officialBuildings}), no inferred buildings`);
+ok(blds > 50000 && real > 50000, `buildings: ${blds} (${real} real: official or OSM, ${blds - real} inferred)`);
+for (const n of ['市政路', '文心路一段', '惠中路一段', '臺灣大道三段', '逢甲路', '文華路', '河南路二段', '南屯路二段', '萬和路一段', '公益路二段']) ok(names.has(n), `real road present: ${n}`);
+ok(m.stats.officialBuildings > 50000 && m.stats.inferredBuildings === 0, `official footprints used (${m.stats.officialBuildings}), no inferred buildings`);
 ok(m.sources?.[0]?.license?.includes('政府資料開放授權'), 'gov data source + license recorded');
 ok(Math.abs(m.spawn.x) < H && Math.abs(m.spawn.z) < H, 'spawn inside region');
 process.exit(fails ? 1 : 0);
