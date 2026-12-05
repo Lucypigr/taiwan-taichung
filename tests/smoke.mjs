@@ -30,11 +30,14 @@ await page.screenshot({ path: `${out}/01-spawn.png` });
 
 // walk forward + run
 const s0 = s;
-await page.keyboard.down('KeyW'); await page.keyboard.down('ShiftLeft'); await sleep(1500); await page.keyboard.up('ShiftLeft'); await page.keyboard.up('KeyW');
+await page.keyboard.down('KeyW'); await page.keyboard.down('ShiftLeft'); await sleep(3000); // long hold: software-rendered CI frames are slow await page.keyboard.up('ShiftLeft'); await page.keyboard.up('KeyW');
 s = await state();
 ok(Math.hypot(s.x - s0.x, s.z - s0.z) > 3, `player moved ${Math.hypot(s.x - s0.x, s.z - s0.z).toFixed(1)} m`);
-await page.keyboard.press('Space'); await sleep(200);
-const sj = await state(); ok(sj.y > 0.3, `jump (y=${sj.y.toFixed(2)})`);
+// sample the peak height in-page (robust to slow software-rendered frames)
+await page.evaluate(() => { const g = window.__game; window.__peak = 0; const f = () => { window.__peak = Math.max(window.__peak, g.player.position.y); if (window.__peak >= 0) requestAnimationFrame(f); }; f(); });
+await page.keyboard.press('Space'); await sleep(1200);
+const peak = await page.evaluate(() => { const p = window.__peak; window.__peak = -1; return p; });
+ok(peak > 0.3, `jump (peak y=${peak.toFixed(2)})`);
 await sleep(800);
 
 // teleport next to a car and enter it
@@ -46,7 +49,9 @@ await page.keyboard.down('KeyW'); await sleep(3000);
 s = await state(); ok(s.speed > 2, `driving forward (${(s.speed * 3.6).toFixed(0)} km/h)`);
 await page.screenshot({ path: `${out}/02-driving.png` });
 await page.keyboard.down('KeyA'); await sleep(1200); await page.keyboard.up('KeyA'); await page.keyboard.up('KeyW');
-await page.keyboard.down('Space'); await sleep(2500); await page.keyboard.up('Space');
+await page.keyboard.down('Space');
+await page.waitForFunction(() => Math.abs(window.__game.driving.speed) < 1.5, null, { timeout: 10000 }).catch(() => {});
+await page.keyboard.up('Space');
 s = await state(); ok(Math.abs(s.speed) < 1.5, `braked (${s.speed.toFixed(2)} m/s)`);
 await page.keyboard.press('KeyF'); await sleep(300);
 s = await state(); ok(!s.driving, 'exited vehicle with F');

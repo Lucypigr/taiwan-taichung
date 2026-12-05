@@ -1,6 +1,7 @@
 // Converts raw OSM JSON (data/raw) into cleaned, projected, chunked map data (public/data/<region>).
 // Data © OpenStreetMap contributors, ODbL 1.0. Inferred buildings are flagged with g:1.
 import { readFileSync, readdirSync, writeFileSync, mkdirSync, rmSync, existsSync } from 'node:fs';
+import { gunzipSync } from 'node:zlib';
 import { twd97ToWgs84 } from './lib/twd97.mjs';
 import { REGION, project } from './region.mjs';
 
@@ -66,6 +67,21 @@ function cleanRing(pts) {
   if (r.length < 3) return null;
   if (area(r) < 0) r.reverse();
   return r;
+}
+// Spatial helpers for large regions: chunk range covered by points, and a uniform grid index over rings.
+const bboxOf = (pts) => { let a = Infinity, b = Infinity, c = -Infinity, d = -Infinity; for (const p of pts) { if (p[0] < a) a = p[0]; if (p[1] < b) b = p[1]; if (p[0] > c) c = p[0]; if (p[1] > d) d = p[1]; } return [a, b, c, d]; };
+function chunkSpan(pts, pad = 0) {
+  const [a, b, c, d] = bboxOf(pts), cl = (v) => Math.max(0, Math.min(N - 1, v));
+  return [cl(Math.floor((a - pad + HALF) / CS)), cl(Math.floor((b - pad + HALF) / CS)), cl(Math.floor((c + pad + HALF) / CS)), cl(Math.floor((d + pad + HALF) / CS))];
+}
+function* chunksOf(pts, pad = 0) { const [x0, z0, x1, z1] = chunkSpan(pts, pad); for (let cx = x0; cx <= x1; cx++) for (let cz = z0; cz <= z1; cz++) yield [cx, cz]; }
+function gridIndex(items, ringOf, G = 50) {
+  const m = new Map();
+  for (const it of items) { const [a, b, c, d] = bboxOf(ringOf(it)); for (let x = Math.floor(a / G); x <= Math.floor(c / G); x++) for (let z = Math.floor(b / G); z <= Math.floor(d / G); z++) { const k = x + ',' + z; (m.get(k) || m.set(k, []).get(k)).push(it); } }
+  return {
+    near: (p) => m.get(Math.floor(p[0] / G) + ',' + Math.floor(p[1] / G)) || [],
+    around: (p) => { const o = [], x = Math.floor(p[0] / G), z = Math.floor(p[1] / G); for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) o.push(...(m.get((x + i) + ',' + (z + j)) || [])); return o; },
+  };
 }
 // Join member ways into closed rings (multipolygons).
 function assembleRings(wayList) {
@@ -206,11 +222,11 @@ for (const [n, rs] of nodeRoads) {
 const signalNodes = [...nodes.values()].filter((n) => n.tags?.highway === 'traffic_signals').map((n) => pt(n.id));
 
 for (const r of roadList) {
-  for (let cx = 0; cx < N; cx++) for (let cz = 0; cz < N; cz++) {
+  for (const [cx, cz] of chunksOf(r.pts, 1)) {
     for (const piece of clipLine(r.pts, ...chunkRect(cx, cz))) {
       const o = { t: r.hw, w: r2(r.width), p: flat(piece) };
       if (r.sw) o.s = r.sw;
-      if (r.name) o.n = r.name;
+      if (r.name && !['footway', 'path', 'steps', 'cycleway', 'corridor'].includes(r.base) && !/坡道|導盲|無障礙/.test(r.name)) o.n = r.name; // footpath names (e.g. tactile paving) aren't place names
       if (r.oneway) o.o = 1;
       if (r.mg) o.mg = r2(r.mg);
       C(`${cx}_${cz}`).roads.push(o);
@@ -297,9 +313,18 @@ for (const r of roadList) {
     }
     // planted median: hedge + trees along its centre (emitted once per carriageway pair)
     if (r.mg && (r.id < r.pair || !roadById.get(r.pair)?.mg)) {
-      const off = -(r.width / 2 + r.mg / 2);
-      if (r.mg >= 1.2) { const p = at(s0 + 1, off), q = at(s1 - 1, off); pushSeg('hg', p, q, Math.min(r.mg - 0.4, 2.5)); }
-      if (r.mg >= 2) for (let s = s0 + 5 + R() * 4; s < s1 - 3; s += 9 + R() * 3) { const p = at(s, off); addPoint('trees', p[0], p[1], 0.9 + R() * 0.4); }
+      // dense planting like 七期's medians: edge hedges, shrub clumps filling the bed, staggered tree rows
+      const off = -(r.width / 2 + r.mg / 2), mg = r.mg;
+      if (mg < 1.2) { /* kerb-only median */ }
+      else if (mg < 4) { const p = at(s0 + 1, off), q = at(s1 - 1, off); pushSeg('hg', p, q, mg - 0.4); }
+      else for (const e of [-1, 1]) { const o = off + e * (mg / 2 - 0.8), p = at(s0 + 1, o), q = at(s1 - 1, o); pushSeg('hg', p, q, 1.1); }
+      if (mg >= 3) for (let s = s0 + 0.5; s < s1 - 0.5; s += 1.2 + R() * 1.0) { // shrub clumps (灌木叢)
+        for (let k = 0; k < (mg >= 7 ? 3 : 1); k++) { const p = at(s + R() * 0.8, off + (R() - 0.5) * Math.max(0, mg - 2.8)); addPoint('bu', p[0], p[1], 0.75 + R() * 0.9); }
+      }
+      if (mg >= 2) {
+        const rows = mg >= 7 ? [-mg / 4, mg / 4] : [0];
+        rows.forEach((ro, k) => { for (let s = s0 + 3 + R() * 3 + k * 3.2; s < s1 - 2; s += 6 + R() * 2.5) { const p = at(s, off + ro); addPoint('trees', p[0], p[1], 0.95 + R() * 0.45); } });
+      }
     }
     // kerbside parking on local streets: parked cars or clusters of scooters (機車)
     if ((r.base === 'residential' || r.base === 'tertiary' || r.base === 'unclassified') && !r.oneway && L > 12) {
@@ -391,7 +416,7 @@ for (const r of rels.values()) {
 }
 areaPolys.sort((a, b) => AREA_ORDER[a.type] - AREA_ORDER[b.type]);
 for (const a of areaPolys) {
-  for (let cx = 0; cx < N; cx++) for (let cz = 0; cz < N; cz++) {
+  for (const [cx, cz] of chunksOf(a.ring, 1)) {
     const c = clipPoly(a.ring, ...chunkRect(cx, cz));
     if (c && Math.abs(area(c)) > 2) C(`${cx}_${cz}`).areas.push({ t: a.type, p: flat(c) });
   }
@@ -421,15 +446,16 @@ for (const w of ways.values()) {
   const t = w.tags || {};
   if (!['river', 'stream', 'canal'].includes(t.waterway) || t.tunnel || +t.layer < 0) continue;
   const width = parseFloat(t.width) || (t.waterway === 'river' ? 10 : 4);
-  for (let cx = 0; cx < N; cx++) for (let cz = 0; cz < N; cz++)
-    for (const piece of clipLine(wayPts(w), ...chunkRect(cx, cz))) C(`${cx}_${cz}`).roads.push({ t: 'river', w: width, p: flat(piece), n: t.name || undefined });
+  const wp = wayPts(w); if (wp.length < 2) continue;
+  for (const [cx, cz] of chunksOf(wp, 1))
+    for (const piece of clipLine(wp, ...chunkRect(cx, cz))) C(`${cx}_${cz}`).roads.push({ t: 'river', w: width, p: flat(piece), n: t.name || undefined });
 }
 // elevated rail (Taichung MRT Green Line viaduct)
 for (const w of ways.values()) {
   const t = w.tags || {};
   if (!t.railway || !['yes', 'viaduct'].includes(t.bridge) || !['subway', 'light_rail', 'rail'].includes(t.railway)) continue;
-  const pts = wayPts(w);
-  for (let cx = 0; cx < N; cx++) for (let cz = 0; cz < N; cz++)
+  const pts = wayPts(w); if (pts.length < 2) continue;
+  for (const [cx, cz] of chunksOf(pts, 1))
     for (const piece of clipLine(pts, ...chunkRect(cx, cz))) C(`${cx}_${cz}`).rail.push({ w: 9.6, p: flat(piece) });
   let acc = 0;
   for (let i = 0; i < pts.length - 1; i++) {
@@ -484,15 +510,23 @@ for (const r of rels.values()) {
 }
 // drop outlines that contain building:parts (parts already describe them)
 const parts = blds.filter((b) => b.part);
-const osmBlds = blds.filter((b) => b.part || !parts.some((p) => pip(centroid(p.ring), b.ring)));
+const partIdx = gridIndex(parts, (p) => [centroid(p.ring)]); // parts indexed by centroid
+const osmBlds = blds.filter((b) => {
+  if (b.part) return true;
+  const [a, bb, c, d] = bboxOf(b.ring), cand = new Set();
+  for (let x = a; x <= c + 50; x += 50) for (let z = bb; z <= d + 50; z += 50) for (const p of partIdx.near([Math.min(x, c), Math.min(z, d)])) cand.add(p);
+  for (const p of cand) if (pip(centroid(p.ring), b.ring)) return false;
+  return true;
+});
 
 // ---------- official footprints + floor counts (臺中市政府 114年建物成果資料), preferred over OSM ----------
-const GOV_FILE = `data/sources/${REGION.id}_gov_buildings.json`;
-const gov = existsSync(GOV_FILE) ? JSON.parse(readFileSync(GOV_FILE, 'utf8')) : null;
+const GOV_FILE = `data/sources/${REGION.id}_gov_buildings.json.gz`;
+const gov = existsSync(GOV_FILE) ? JSON.parse(gunzipSync(readFileSync(GOV_FILE)).toString('utf8')) : null;
 let realBlds = osmBlds;
 if (gov) {
   const INHERIT = new Set(['temple', 'shrine', 'school', 'government', 'public', 'office', 'hotel', 'commercial', 'retail', 'supermarket', 'hospital', 'university', 'college']);
   const elevated = osmBlds.filter((o) => o.mh > 0);
+  const osmIdx = gridIndex(osmBlds.filter((o) => !o.mh), (o) => o.ring);
   const govBlds = [];
   for (const [floors, , structure, gid, ...xy] of gov.features) {
     const pts = []; for (let i = 0; i < xy.length; i += 2) { const [la, lo] = twd97ToWgs84(xy[i], xy[i + 1]); pts.push(project(la, lo)); }
@@ -502,19 +536,26 @@ if (gov) {
     if (elevated.some((o) => pip(c, o.ring))) continue; // MRT station deck sits above the road
     const fl = Math.max(1, floors);
     const b = { id: 3e9 + gid, ring: r, A, kind: structure === 2 || structure === 5 ? 'shed' : 'yes', h: fl * 3.2 + (fl > 1 ? 0.8 : 0.6), mh: 0, name: '', lv: fl, gov: 1 };
-    const o = osmBlds.find((ob) => !ob.mh && pip(c, ob.ring));
+    const o = osmIdx.near(c).find((ob) => pip(c, ob.ring));
     if (o) { if (INHERIT.has(o.kind)) b.kind = o.kind; b.name = o.name; }
     govBlds.push(b);
   }
   // keep OSM buildings the official map doesn't have (elevated structures, very new buildings)
-  const keep = osmBlds.filter((o) => o.mh > 0 || !govBlds.some((g) => pip(centroid(g.ring), o.ring) || pip(centroid(o.ring), g.ring)));
+  const govIdx = gridIndex(govBlds, (g) => g.ring);
+  const keep = osmBlds.filter((o) => {
+    if (o.mh > 0) return true;
+    const oc = centroid(o.ring), [a, b, c, d] = bboxOf(o.ring), cand = new Set();
+    for (let x = a; x <= c + 50; x += 50) for (let z = b; z <= d + 50; z += 50) for (const g of govIdx.near([Math.min(x, c), Math.min(z, d)])) cand.add(g);
+    for (const g of cand) if (pip(centroid(g.ring), o.ring) || pip(oc, g.ring)) return false;
+    return true;
+  });
   realBlds = govBlds.concat(keep);
   console.log(`official buildings: ${govBlds.length}, OSM-only kept: ${keep.length}, OSM replaced: ${osmBlds.length - keep.length}`);
 }
 
 // ---------- occupancy raster (1 m) for inferring missing buildings ----------
 const G = 2 * HALF + 40, OFF = HALF + 20;
-const occ = new Uint8Array(G * G);
+const occ = new Uint8Array(gov ? 1 : G * G);
 const cell = (x, z) => { const i = Math.floor(x + OFF), j = Math.floor(z + OFF); return i < 0 || j < 0 || i >= G || j >= G ? -1 : j * G + i; };
 function rasterPoly(ring, val, pad = 0) {
   const xs = ring.map((p) => p[0]), zs = ring.map((p) => p[1]);
@@ -536,11 +577,13 @@ function rasterLine(pts, half) {
     }
   }
 }
-for (const b of realBlds) rasterPoly(b.ring, 1, 1.5);
-for (const r of roadList) rasterLine(r.pts, Math.ceil(r.width / 2 + r.sw + (r.drive ? 0.5 : 0)));
-for (const a of areaPolys) rasterPoly(a.ring, 1);
-for (const w of ways.values()) { const t = w.tags || {}; if (t.landuse === 'construction' || t.landuse === 'brownfield' || t.amenity === 'parking_space') if (w.nodes[0] === w.nodes.at(-1)) rasterPoly(wayPts(w), 1); }
-for (const w of ways.values()) if (w.tags?.waterway) rasterLine(wayPts(w), 3);
+if (!gov) { // occupancy is only needed to infer missing buildings
+  for (const b of realBlds) rasterPoly(b.ring, 1, 1.5);
+  for (const r of roadList) rasterLine(r.pts, Math.ceil(r.width / 2 + r.sw + (r.drive ? 0.5 : 0)));
+  for (const a of areaPolys) rasterPoly(a.ring, 1);
+  for (const w of ways.values()) { const t = w.tags || {}; if (t.landuse === 'construction' || t.landuse === 'brownfield' || t.amenity === 'parking_space') if (w.nodes[0] === w.nodes.at(-1)) rasterPoly(wayPts(w), 1); }
+  for (const w of ways.values()) if (w.tags?.waterway) rasterLine(wayPts(w), 3);
+}
 const free = (x, z) => { const c = cell(x, z); return c >= 0 && !occ[c]; };
 function rectFree(o, u, v, w, d) { // o origin, u along (unit), v inward (unit)
   for (let a = 0.4; a < w - 0.3; a += 0.9) for (let b = 0.4; b < d - 0.3; b += 0.9) {
@@ -619,6 +662,7 @@ for (const nd of nodes.values()) {
   const t = nd.tags || {};
   if (t.name && (t.shop || ['restaurant', 'cafe', 'fast_food', 'bank', 'pharmacy', 'dentist', 'doctors', 'clinic', 'bar', 'ice_cream'].includes(t.amenity))) pois.push({ p: pt(nd.id), name: t.name });
 }
+const poiIdx = gridIndex(pois, (q) => [q.p], 80);
 const allBlds = realBlds.concat(genBlds);
 for (const b of allBlds) {
   const c = centroid(b.ring); if (!inRegion(c)) continue;
@@ -637,7 +681,7 @@ for (const b of allBlds) {
   if (b.name) o.n = b.name;
   if (b.gen) o.g = 1;
   if (b.gov) o.v = 1;
-  const signs = b.gen ? [] : pois.filter((q) => pip(q.p, b.ring) || Math.hypot(q.p[0] - c[0], q.p[1] - c[1]) < Math.sqrt(b.A) / 2 + 6).map((q) => q.name).slice(0, 3);
+  const signs = b.gen ? [] : poiIdx.around(c).filter((q) => pip(q.p, b.ring) || Math.hypot(q.p[0] - c[0], q.p[1] - c[1]) < Math.sqrt(b.A) / 2 + 6).map((q) => q.name).slice(0, 3);
   if (signs.length) o.s = signs;
   C(k).bld.push(o);
 }
@@ -655,8 +699,26 @@ if (!best) throw new Error('市政路 not found in region');
 const dx = (best.B[0] - best.A[0]) / best.L, dz = (best.B[1] - best.A[1]) / best.L, nx = -dz, nz = dx;
 const mid = [(best.A[0] + best.B[0]) / 2, (best.A[1] + best.B[1]) / 2];
 const edge = best.r.width / 2 + best.r.sw / 2;
-const spawn = { x: r1(mid[0] + nx * edge), z: r1(mid[1] + nz * edge), heading: r2(Math.atan2(-nx, -nz)) };
+// spawn on the sidewalk at a spot with no tree / lamp / pole between the player and the street
+const obstacles = [];
+for (const c of chunks.values()) for (const [arr, st] of [[c.trees, 3], [c.lamps, 3], [c.tl, 4], [c.bu, 3]]) for (let i = 0; i < (arr?.length || 0); i += st) if (Math.hypot(arr[i] - mid[0], arr[i + 1] - mid[1]) < 60) obstacles.push([arr[i], arr[i + 1]]);
+const clear = (x, z) => obstacles.every((o) => Math.hypot(o[0] - x, o[1] - z) > 2.2);
+let so = 0;
+for (const t of [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6, 8, -8, 10, -10]) {
+  const x = mid[0] + dx * t + nx * edge, z = mid[1] + dz * t + nz * edge;
+  if ([0, 1.5, 3, 4.5].every((k) => clear(x - nx * k, z - nz * k))) { so = t; break; }
+}
+const spawn = { x: r1(mid[0] + dx * so + nx * edge), z: r1(mid[1] + dz * so + nz * edge), heading: r2(Math.atan2(-nx, -nz)) };
 const cars = [-9, 3, 15].map((s, i) => ({ x: r1(mid[0] + dx * s - nx * (best.r.width / 2 - 2.2)), z: r1(mid[1] + dz * s - nz * (best.r.width / 2 - 2.2)), heading: r2(Math.atan2(-dx, -dz)), color: i }));
+
+// ---------- keep median planting clear of MRT piers ----------
+{
+  const piers = new Map(), cell = (x, z) => `${Math.floor(x / 8)},${Math.floor(z / 8)}`;
+  for (const c of chunks.values()) for (let i = 0; i < (c.pil?.length || 0); i += 3) { const k = cell(c.pil[i], c.pil[i + 1]); (piers.get(k) || piers.set(k, []).get(k)).push([c.pil[i], c.pil[i + 1]]); }
+  const nearPier = (x, z, r) => { const cx = Math.floor(x / 8), cz = Math.floor(z / 8); for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (const p of piers.get(`${cx + i},${cz + j}`) || []) if (Math.hypot(p[0] - x, p[1] - z) < r) return true; return false; };
+  const strip = (arr, stride, r) => { if (!arr) return arr; const o = []; for (let i = 0; i < arr.length; i += stride) if (!nearPier(arr[i], arr[i + 1], r)) o.push(...arr.slice(i, i + stride)); return o; };
+  for (const c of chunks.values()) { c.trees = strip(c.trees, 3, 3.2); c.bu = strip(c.bu, 3, 1.8); }
+}
 
 // ---------- write ----------
 rmSync(OUT, { recursive: true, force: true });
@@ -671,7 +733,7 @@ for (const [k, c] of chunks) {
   stats.roads += c.roads?.length || 0; stats.areas += c.areas?.length || 0;
   stats.buildings += c.bld?.length || 0; stats.inferredBuildings += c.bld?.filter((b) => b.g).length || 0; stats.officialBuildings += c.bld?.filter((b) => b.v).length || 0;
   stats.lamps += (c.lamps?.length || 0) / 3; stats.trees += (c.trees?.length || 0) / 3; stats.scooters += (c.sc?.length || 0) / 4;
-  stats.trafficLights += (c.tl?.length || 0) / 4; stats.parkedCars = (stats.parkedCars || 0) + (c.pc?.length || 0) / 4; stats.hedgeSegments = (stats.hedgeSegments || 0) + (c.hg?.length || 0) / 5; stats.crosswalks += (c.cw?.length || 0) / 5;
+  stats.trafficLights += (c.tl?.length || 0) / 4; stats.parkedCars = (stats.parkedCars || 0) + (c.pc?.length || 0) / 4; stats.hedgeSegments = (stats.hedgeSegments || 0) + (c.hg?.length || 0) / 5; stats.shrubs = (stats.shrubs || 0) + (c.bu?.length || 0) / 3; stats.crosswalks += (c.cw?.length || 0) / 5;
 }
 const manifest = {
   version: 1, region: REGION.id, name: REGION.name, center: REGION.center, halfSize: HALF, chunkSize: CS, grid: N,

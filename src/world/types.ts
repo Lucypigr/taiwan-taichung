@@ -18,6 +18,7 @@ export interface ChunkData {
   pil?: number[]; // [x, z, ang]
   hg?: number[]; // hedges [x1, z1, x2, z2, width]
   pc?: number[]; // parked cars [x, z, ang, colorIdx]
+  bu?: number[]; // shrub clumps [x, z, scale]
 }
 export interface Manifest {
   region: string; name: string; halfSize: number; chunkSize: number; grid: number; chunks: string[];

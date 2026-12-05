@@ -12,10 +12,12 @@ export const LOD = { load: 620, unload: 760, detail: 210, detailHyst: 30, physic
  */
 export class ChunkManager {
   chunks = new Map<string, Chunk>();
+  private known: Set<string>;
   private pending = new Set<string>();
   private failed = new Set<string>();
   private root = new THREE.Group();
   constructor(scene: THREE.Scene, private m: Manifest, private dataUrl: string, private physics: Physics) {
+    this.known = new Set(m.chunks);
     this.root.name = 'city';
     scene.add(this.root);
   }
@@ -44,7 +46,12 @@ export class ChunkManager {
 
   /** Call every frame with the player/vehicle position. */
   update(focus: THREE.Vector3) {
-    const order = this.m.chunks.map((k) => [k, this.rectDist(k, focus.x, focus.z)] as const).sort((a, b) => a[1] - b[1]);
+    // candidates: chunks within the unload radius (grid window, not the whole map) plus everything still loaded
+    const { chunkSize: cs, halfSize: H } = this.m, g = Math.round((2 * H) / cs), rad = LOD.unload + cs;
+    const lo = (v: number) => Math.max(0, Math.floor((v - rad + H) / cs)), hi = (v: number) => Math.min(g - 1, Math.floor((v + rad + H) / cs));
+    const keys = new Set(this.chunks.keys());
+    for (let cx = lo(focus.x); cx <= hi(focus.x); cx++) for (let cz = lo(focus.z); cz <= hi(focus.z); cz++) { const k = `${cx}_${cz}`; if (this.known.has(k)) keys.add(k); }
+    const order = [...keys].map((k) => [k, this.rectDist(k, focus.x, focus.z)] as const).sort((a, b) => a[1] - b[1]);
     let builds = 0;
     for (const [key, d] of order) {
       const c = this.chunks.get(key);

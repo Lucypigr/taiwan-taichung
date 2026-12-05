@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { Physics } from './physics';
-import { ChunkManager } from './world/chunkManager';
+import { ChunkManager, LOD } from './world/chunkManager';
 import type { Manifest } from './world/types';
 import { Input } from './input';
 import { CameraRig } from './camera';
@@ -8,7 +8,7 @@ import { Player } from './player';
 import { Vehicle } from './vehicle';
 import { isTouch, TouchControls, goFullscreenLandscape } from './touch';
 
-const REGION = 'qiqi';
+const REGION = 'taichung';
 const DATA_URL = `${import.meta.env.BASE_URL}data/${REGION}`; // relative base -> works on GitHub Pages sub-paths
 const params = new URLSearchParams(location.search);
 const LOW = params.has('low');
@@ -29,6 +29,10 @@ async function main() {
   const SKY = new THREE.Color('#a9cbe8');
   scene.background = SKY;
   scene.fog = new THREE.Fog(SKY, 180, 600);
+  if (TOUCH) { // phones: smaller detail/streaming radii, fog hides the nearer far plane
+    Object.assign(LOD, { load: 460, unload: 560, detail: 150, detailHyst: 25 });
+    scene.fog.near = 140; scene.fog.far = 440;
+  }
   const cam = new THREE.PerspectiveCamera(65, innerWidth / innerHeight, 0.4, 900);
   scene.add(new THREE.HemisphereLight(0xdde9f5, 0x8f8a7c, 1.6));
   const sun = new THREE.DirectionalLight(0xfff2dd, 2.2);

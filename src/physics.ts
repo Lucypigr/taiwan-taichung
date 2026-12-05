@@ -14,7 +14,10 @@ export class Physics {
     this.world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
     // flat ground for the whole region + invisible boundary walls
     const ground = this.world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
-    this.world.createCollider(RAPIER.ColliderDesc.cuboid(half + 50, 1, half + 50).setTranslation(0, -1, 0).setFriction(1), ground);
+    // ground as 500 m tiles: one multi-km box loses contact precision (feet sink into the ground)
+    const T = 250, n = Math.ceil((half + 50) / (2 * T));
+    for (let i = -n; i < n; i++) for (let j = -n; j < n; j++)
+      this.world.createCollider(RAPIER.ColliderDesc.cuboid(T, 1, T).setTranslation((i + 0.5) * 2 * T, -1, (j + 0.5) * 2 * T).setFriction(1), ground);
     for (const [x, z, hx, hz] of [[half, 0, 1, half], [-half, 0, 1, half], [0, half, half, 1], [0, -half, half, 1]])
       this.world.createCollider(RAPIER.ColliderDesc.cuboid(hx, 20, hz).setTranslation(x, 20, z), ground);
   }
