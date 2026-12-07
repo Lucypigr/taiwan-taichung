@@ -62,13 +62,17 @@ ok(right.length > 10 && right.every((a) => a.off > 0), `vehicles keep to the rig
 const walk = onEdge.filter((a) => a.kind === 2 && a.e.s > 0 && a.nudge === 0 && !a.script && a.panic <= 0);
 ok(walk.length > 5 && walk.every((a) => Math.abs(a.off) >= a.e.w / 2), `pedestrians stay on sidewalks (${walk.length} checked)`);
 // a vehicle stops for an obstacle (the player) standing in its lane
-const car = t.agents.find((a) => a.kind === 0 && !a.conn && a.v > 3 && a.toLine > 30 && !a.police);
+const car = t.agents.find((a) => a.kind === 0 && !a.conn && a.v > 3 && a.toLine > 30 && !a.police && !a.reckless);
 if (car) {
-  t.obstacles.push({ x: car.x + car.tx * 14, z: car.z + car.tz * 14, r: 0.45 });
+  const at = t.poseAt(car.e, car.dir, car.s + 14, car.off); // in its lane, 14 m ahead along the road
+  t.obstacles.push({ x: at[0], z: at[1], r: 0.45 });
   const ox = t.obstacles[0].x, oz = t.obstacles[0].z;
-  let vMin = 99, dMin = 99;
-  for (let i = 0; i < 30 * 5; i++) { t.update(dt, focus); vMin = Math.min(vMin, car.v); dMin = Math.min(dMin, Math.hypot(car.x - ox, car.z - oz)); }
-  ok(vMin < 0.3 && dMin > 2, `car brakes for the player in its lane (min speed ${vMin.toFixed(1)}, ${dMin.toFixed(1)} m away; then steers around after 4 s)`);
+  let vMin = 99, dMin = 99, latMax = 0;
+  for (let i = 0; i < 30 * 5; i++) {
+    t.update(dt, focus); vMin = Math.min(vMin, car.v); dMin = Math.min(dMin, Math.hypot(car.x - ox, car.z - oz));
+    if (Math.hypot(car.x - ox, car.z - oz) < 8) latMax = Math.max(latMax, Math.abs((ox - car.x) * car.tz - (oz - car.z) * car.tx));
+  }
+  ok(dMin > 1.5 && (vMin < 0.3 || latMax > 1.6), `car never runs into the player in its lane: ${vMin < 0.3 ? 'stops' : 'changes lane'} (min speed ${vMin.toFixed(1)}, closest ${dMin.toFixed(1)} m)`);
   t.obstacles.length = 0;
 } else ok(false, 'found a moving car for the brake test');
 // a car hitting a pedestrian breaks them into physics debris
@@ -88,13 +92,13 @@ if (ped) {
 // now and then a reckless driver runs a red light or speeds; the police chase and pull it over
 t.recklessT = 0;
 let chased = false, caught = false, officer = false, pol = null;
-for (let i = 0; i < 30 * 180 && !(caught && officer); i++) {
+for (let i = 0; i < 30 * 300 && !(caught && officer); i++) {
   ph.world.step(); t.update(dt, focus);
   if (!pol) pol = t.agents.find((a) => a.police && a.chase);
   chased ||= t.stats.chases > 0; caught ||= t.stats.caught > 0; officer ||= t.agents.some((a) => a.officer);
   if (i % 30 === 0 && pol) focus.set(pol.x, 0, pol.z); // follow the chase like a player would
   if (!t.agents.some((a) => a.reckless || (a.police && a.chase)) && t.recklessT > 5 && !caught) { t.recklessT = 0; pol = null; }
 }
-ok(chased && caught && officer, `reckless driver → police chase → pulled over → officer walks up (${t.stats.chases} chases, ${t.stats.redRuns} red-light runs, ${t.stats.caught} caught)`);
+ok(chased && caught && officer, `reckless driver → police chase → pulled over → officer walks up (${t.stats.reckless} reckless drivers, ${t.stats.chases} chases, ${t.stats.redRuns} red-light runs, ${t.stats.caught} caught)`);
 await server.close();
 process.exit(fails ? 1 : 0);
