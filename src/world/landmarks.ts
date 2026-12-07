@@ -321,9 +321,180 @@ function styled(d: BuildingData, ring: Ring, ctx: BuildCtx, bucket: Bucket, wall
   if (d.n && signC && Math.abs(ringArea(ring)) > 600) nameSigns(ctx, d, ring, d.n.replace(/^國立|^臺中市立?|^台中/, ''), signC, h, 30);
 }
 
+/** Sloped roof that follows any footprint: eave ring (with overhang) rising to an inset flat top (hip / mansard look). */
+function slopeRoof(ctx: BuildCtx, ring: Ring, y: number, inset: number, rise: number, color: THREE.Color, under: THREE.Color, overhang = 0.8, collide = true) {
+  const outer = offsetRing(ring, overhang), inner = offsetRing(ring, -inset), g = ctx.b.plain;
+  for (let i = 0; i < ring.length; i++) {
+    const j = (i + 1) % ring.length;
+    const a: V3 = [outer[i][0], y - 0.2, outer[i][1]], b: V3 = [outer[j][0], y - 0.2, outer[j][1]], c: V3 = [inner[j][0], y + rise, inner[j][1]], dd: V3 = [inner[i][0], y + rise, inner[i][1]];
+    const e = edges(ring)[i], n: V3 = [e.o[0] * rise, inset + overhang, e.o[1] * rise];
+    g.quad(a, b, c, dd, color, n); g.quad(a, b, c, dd, under, [-n[0], -n[1], -n[2]]);
+  }
+  g.polygon(inner, y + rise, color);
+  if (collide) roof(ctx, ring, y, color, true);
+}
+/** Gable roof over the oriented box (for rectangular footprints): ridge along the long axis, triangular gable ends. */
+function gableRoof(ctx: BuildCtx, ring: Ring, y: number, rise: number, color: THREE.Color, under: THREE.Color, wall: THREE.Color, ex = 0.8) {
+  const o = obb(ring), g = ctx.b.plain, P = (s: number, t: number, yy: number): V3 => { const p = o.at(s, t); return [p[0], yy, p[1]]; };
+  const hu = o.hu + ex, hv = o.hv + ex;
+  for (const sgn of [-1, 1]) {
+    const q: V3[] = [P(-hu, sgn * hv, y - 0.15), P(hu, sgn * hv, y - 0.15), P(hu, 0, y + rise), P(-hu, 0, y + rise)];
+    const n: V3 = [o.v[0] * sgn * rise, hv, o.v[1] * sgn * rise];
+    g.quad(q[0], q[1], q[2], q[3], color, n); g.quad(q[0], q[1], q[2], q[3], under, [-n[0], -n[1], -n[2]]);
+  }
+  for (const sgn of [-1, 1]) g.tri(P(sgn * o.hu, -o.hv, y), P(sgn * o.hu, o.hv, y), P(sgn * o.hu, 0, y + rise * (o.hv / hv)), wall, undefined, undefined, undefined, [o.u[0] * sgn, 0, o.u[1] * sgn]);
+  roof(ctx, ring, y, color, true);
+}
+const rectish = (ring: Ring) => { const o = obb(ring); return Math.abs(ringArea(ring)) / (4 * o.hu * o.hv) > 0.85; };
+
+/** Window with a round arch head, optionally inside a lighter surround (brick + white stone trim). */
+function archWindow(g: GeoBuilder, e: Edge, t: number, y0: number, w: number, hgt: number, glass: THREE.Color, trim?: THREE.Color) {
+  const shape = (ww: number, yy: number, hh: number, inset: number) => {
+    const pts: number[][] = [[t - ww / 2, yy], [t + ww / 2, yy]];
+    for (let i = 0; i <= 6; i++) { const a = (i / 6) * Math.PI; pts.push([t + Math.cos(a) * ww / 2, yy + hh - ww / 2 + Math.sin(a) * ww / 2]); }
+    return { pts, inset };
+  };
+  if (trim) { const s0 = shape(w + 0.5, y0 - 0.25, hgt + 0.5, 0); panel(g, e, s0.pts, 0.07, trim); }
+  panel(g, e, shape(w, y0, hgt, 0).pts, 0.1, glass);
+}
+
+type HeritageSpec = {
+  wall: string; trim: string; roof: string; floorH?: number; roofType?: 'hip' | 'mansard' | 'gable' | 'flat'; rise?: number;
+  tower?: 'spire' | 'dome' | 'clock'; arches?: boolean; columns?: boolean; sign?: [string, string]; label?: string;
+};
+/** Japanese-era / early-20th-century civic buildings: masonry walls, string courses, arched windows, pitched roof, tower. */
+function heritage(d: BuildingData, ring: Ring, ctx: BuildCtx, s: HeritageSpec) {
+  const fh = s.floorH ?? 4.4, floors = Math.max(1, Math.min(4, Math.round((d.h - 0.8) / 3.2))), wh = floors * fh;
+  const wall = C(s.wall), trim = C(s.trim), roofC = C(s.roof), under = roofC.clone().multiplyScalar(0.6), glass = C('#3a4248');
+  walls(ctx, ring, 0, wh, () => ({ bucket: 'plain', color: wall, uv: 'none' }));
+  band(ctx, ring, 0, 0.9, trim.clone().multiplyScalar(0.85), 0.12); // plinth
+  for (let f = 1; f < floors; f++) band(ctx, ring, f * fh - 0.2, f * fh + 0.25, trim, 0.1); // string courses
+  band(ctx, ring, wh - 0.6, wh, trim, 0.25); // cornice
+  const g = ctx.b.plain; let n = 0;
+  for (const e of edges(ring)) {
+    if (e.L < 3) continue;
+    const k = Math.floor((e.L - 1) / 3.4);
+    for (let i = 0; i < k && n < 260; i++) for (let f = 0; f < floors && n < 260; f++, n++) {
+      const t = (e.L - (k - 1) * 3.4) / 2 + i * 3.4;
+      if (s.arches !== false) archWindow(g, e, t, f * fh + 1.1, 1.3, fh - 1.8, glass, s.trim !== s.wall ? trim : undefined);
+      else panel(g, e, [[t - 0.7, f * fh + 1.1], [t + 0.7, f * fh + 1.1], [t + 0.7, f * fh + fh - 0.7], [t - 0.7, f * fh + fh - 0.7]], 0.08, glass);
+    }
+  }
+  const rise = s.rise ?? (s.roofType === 'mansard' ? 3.2 : 4.5);
+  if (s.roofType === 'flat') { roof(ctx, ring, wh, C('#9a9790')); band(ctx, ring, wh, wh + 1, wall, 0); }
+  else if (s.roofType === 'gable' && rectish(ring)) gableRoof(ctx, ring, wh, rise, roofC, under, wall);
+  else { const o = obb(ring); slopeRoof(ctx, ring, wh, Math.min(s.roofType === 'mansard' ? 1.8 : rise * 0.9, o.hv * 0.8), rise, roofC, under, s.roofType === 'mansard' ? 0.3 : 0.9); }
+  const E = edges(ring), fe = E[Math.min(d.fe, E.length - 1)];
+  if (s.columns && fe.L > 8) { // portico columns along the street front
+    const k = Math.max(4, Math.round(fe.L / 3.2));
+    for (let i = 0; i <= k; i++) { const t = 1 + (i / k) * (fe.L - 2); post(ctx, fe.A[0] + fe.u[0] * t + fe.o[0] * 1.2, fe.A[1] + fe.u[1] * t + fe.o[1] * 1.2, 0.45, 0, wh - 0.6, trim); }
+    panel(g, fe, [[0, wh - 1.6], [fe.L, wh - 1.6], [fe.L / 2, wh + 2.2]], 1.3, trim); // pediment
+  }
+  if (s.tower) { // tower on the middle of the street front
+    const m = [fe.A[0] + fe.u[0] * fe.L / 2 - fe.o[0] * 2.8, fe.A[1] + fe.u[1] * fe.L / 2 - fe.o[1] * 2.8], r = 2.8, th = wh + (s.tower === 'dome' ? 2 : 6);
+    const sq: Ring = [[m[0] - r, m[1] - r], [m[0] + r, m[1] - r], [m[0] + r, m[1] + r], [m[0] - r, m[1] + r]];
+    solid(ctx, sq, 0, th, 'plain', wall, roofC);
+    band(ctx, sq, th - 0.6, th, trim, 0.2);
+    if (s.tower === 'clock') for (const e of edges(sq)) { const cc: number[][] = []; for (let i = 0; i < 10; i++) { const a = (i / 10) * Math.PI * 2; cc.push([e.L / 2 + Math.cos(a) * 1.1, th - 2.4 + Math.sin(a) * 1.1]); } panel(g, e, cc, 0.08, C('#f4f1e6')); }
+    if (s.tower === 'dome') { for (let i = 0; i < 5; i++) { const a0 = (i / 5) * Math.PI / 2; g.cylinder(m[0], th + Math.sin(a0) * 3.4, m[1], Math.cos(a0) * 3.4 + 0.2, 3.4 / 5 + 0.05, roofC, 10); } g.cylinder(m[0], th + 3.4, m[1], 0.35, 2.2, trim, 6); }
+    else { const tip: V3 = [m[0], th + (s.tower === 'spire' ? 9 : 5), m[1]]; for (const e of edges(sq)) g.tri([e.A[0], th, e.A[1]], [e.B[0], th, e.B[1]], tip, roofC, undefined, undefined, undefined, [e.o[0], 0.5, e.o[1]]); }
+  }
+  const label = s.label ?? d.n;
+  if (label && s.sign && fe.L > 10) { const w = Math.min(fe.L * 0.5, label.length * 1.6 + 2); sign(ctx, fe, label, s.sign, (fe.L - w) / 2, (fe.L + w) / 2, 1.2 + fh * 0.35, 1.2 + fh * 0.35 + w / 4.5, d.id); }
+}
+
+/** 湖心亭 (台中公園): white timber pavilion with twin pointed roofs, on the lake. */
+function pavilion(d: BuildingData, ring: Ring, ctx: BuildCtx) {
+  const o = obb(ring), white = C('#f3f1ea'), roofC = C('#4f565c'), g = ctx.b.plain, wh = 3.4;
+  walls(ctx, ring, 0, 1, () => ({ bucket: 'plain', color: white, uv: 'none' }));
+  for (const p of ring) post(ctx, p[0], p[1], 0.18, 0, wh, white);
+  roof(ctx, ring, wh, roofC, true);
+  for (const sgn of [-1, 1]) {
+    const c = o.at(sgn * o.hu / 2, 0), hu = o.hu / 2 + 0.8, hv = o.hv + 0.8;
+    const P = (s: number, t: number, y: number): V3 => { const p = o.at(sgn * o.hu / 2 + s, t); return [p[0], y, p[1]]; };
+    const q = [P(-hu, -hv, wh), P(hu, -hv, wh), P(hu, hv, wh), P(-hu, hv, wh)], tip: V3 = [c[0], wh + 4.6, c[1]];
+    for (let i = 0; i < 4; i++) twoSided(g, q[i], q[(i + 1) % 4], tip, roofC, white);
+    g.cylinder(c[0], wh + 4.4, c[1], 0.12, 1.2, white, 4);
+  }
+}
+
+/** 第二市場: low market halls; the main hall gets the hexagonal 六角樓 tower. */
+function market(d: BuildingData, ring: Ring, ctx: BuildCtx, hex = true) {
+  const wall = C('#e8e1d2'), roofC = C('#6e6a63');
+  walls(ctx, ring, 0, GF, (i) => ({ bucket: i === d.fe ? 'shop' : 'plain', color: i === d.fe ? WHITE : wall, uv: i === d.fe ? 'shop' : 'none', vBase: 0 }));
+  if (d.h > GF + 1) walls(ctx, ring, GF, d.h, () => ({ bucket: 'apt', color: wall, uv: 'facade', vBase: GF }));
+  roof(ctx, ring, d.h, roofC);
+  if (hex) { // only the hub part (picked by build-map) gets the 六角樓 (hexagonal tower)
+    const c = centroid(ring), R = 4.2, top = Math.max(d.h, 6) + 4, hx: Ring = [];
+    for (let i = 0; i < 6; i++) { const a = (i / 6) * Math.PI * 2; hx.push([c[0] + Math.cos(a) * R, c[1] + Math.sin(a) * R]); }
+    const hr = ringArea(hx) < 0 ? hx.reverse() : hx;
+    walls(ctx, hr, 0, top, () => ({ bucket: 'plain', color: C('#f2efe6'), uv: 'none' }));
+    band(ctx, hr, top - 4.2, top - 3.6, C('#9c3b2e'), 0.1);
+    slopeRoof(ctx, hr, top, R - 0.3, 3.2, C('#7e3a2c'), C('#5c2b22'), 0.7);
+    nameSigns(ctx, d, ring, '第二市場', ['#9c3b2e', '#ffffff'], GF + 2.4, 10);
+  }
+}
+
+/** 臺中車站 (2016 elevated station): glazed concourse under a long white vaulted roof with ribs. */
+function station(d: BuildingData, ring: Ring, ctx: BuildCtx) {
+  mrt(d, ring, ctx);
+  const o = obb(ring), h = d.h + 2, rise = Math.min(9, o.hv * 0.55), hv = o.hv + 3;
+  const rib = C('#ffffff'), ribU = C('#c9cdd0');
+  for (let sg = -o.hu; sg <= o.hu; sg += 9) for (let i = 0; i < 10; i++) { // steel ribs standing proud of the vault
+    const a0 = Math.PI * (i / 10), a1 = Math.PI * ((i + 1) / 10);
+    const P = (du: number, a: number, lift: number): V3 => { const p = o.at(sg + du, -Math.cos(a) * hv); return [p[0], h + Math.sin(a) * rise + lift, p[1]]; };
+    twoSided(ctx.b.plain, P(-0.35, a0, 0.6), P(0.35, a0, 0.6), P(0.35, a1, 0.6), rib, ribU); twoSided(ctx.b.plain, P(-0.35, a0, 0.6), P(0.35, a1, 0.6), P(-0.35, a1, 0.6), rib, ribU);
+  }
+  const seg = 10, roofC = C('#f1f3f4'), under = C('#d5d9dc');
+  for (let i = 0; i < seg; i++) {
+    const a0 = Math.PI * (i / seg), a1 = Math.PI * ((i + 1) / seg);
+    const P = (sg: number, t: number, y: number): V3 => { const p = o.at(sg, t); return [p[0], y, p[1]]; };
+    const t0 = -Math.cos(a0) * hv, t1 = -Math.cos(a1) * hv, y0 = h + Math.sin(a0) * rise, y1 = h + Math.sin(a1) * rise;
+    const q = [P(-o.hu - 6, t0, y0), P(o.hu + 6, t0, y0), P(o.hu + 6, t1, y1), P(-o.hu - 6, t1, y1)];
+    twoSided(ctx.b.plain, q[0], q[1], q[2], roofC, under); twoSided(ctx.b.plain, q[0], q[2], q[3], roofC, under);
+  }
+  nameSigns(ctx, d, ring, '臺中車站', ['#f1f3f4', '#1d3f8f'], (d.mh || 0) + 1, 26);
+}
+
 // ---------------------------------------------------------------------------------------------
 type Builder = (d: BuildingData, ring: Ring, ctx: BuildCtx) => void;
+/** Smooth metal shell: vertical wall that rolls inward over the roof edge (國資圖 style), with a dark ribbon window. */
+function shell(d: BuildingData, ring: Ring, ctx: BuildCtx, metal: string, glass: string) {
+  const h = d.h, m = C(metal), g = ctx.b.plain, R = Math.min(obb(ring).hv * 0.55, h * 0.45), h0 = h - R, K = 7;
+  walls(ctx, ring, 0, GF, (i) => ({ bucket: i === d.fe ? 'glass' : 'plain', color: i === d.fe ? C('#c9d6de') : m, uv: i === d.fe ? 'facade' : 'none', vBase: 0 }));
+  walls(ctx, ring, GF, h0, () => ({ bucket: 'plain', color: m, uv: 'none' }));
+  band(ctx, ring, h0 - 4.5, h0 - 2, C(glass), 0.1);
+  let prev = ring, py = h0;
+  for (let k = 1; k <= K; k++) {
+    const th = (k / K) * Math.PI / 2, r = offsetRing(ring, -R * (1 - Math.cos(th))), y = h0 + R * Math.sin(th);
+    const E = edges(prev);
+    for (let i = 0; i < ring.length; i++) {
+      const j = (i + 1) % ring.length;
+      g.quad([prev[i][0], py, prev[i][1]], [prev[j][0], py, prev[j][1]], [r[j][0], y, r[j][1]], [r[i][0], y, r[i][1]], m.clone().multiplyScalar(0.92 + 0.08 * Math.sin(th)), [E[i].o[0] * Math.cos(th), Math.sin(th), E[i].o[1] * Math.cos(th)]);
+    }
+    prev = r; py = y;
+  }
+  roof(ctx, prev, h, C('#c9cbc7'));
+  if (d.n) nameSigns(ctx, d, ring, d.n.replace(/^國立/, ''), [metal, '#2f4a5a'], Math.min(h0 - 5, 16), 26);
+}
+
 const BUILDERS: Record<string, Builder> = {
+  pavilion, market, station, marketStall: (d, r, c) => market(d, r, c, false),
+  oldstation: (d, r, c) => heritage(d, r, c, { wall: '#a8473a', trim: '#f1ece0', roof: '#3f4448', roofType: 'hip', rise: 6, tower: 'clock', floorH: 5, sign: ['#f1ece0', '#3f4448'], label: '臺中驛' }),
+  prefecture: (d, r, c) => heritage(d, r, c, { wall: '#f0ead9', trim: '#d6c9a8', roof: '#4b5157', roofType: 'mansard', rise: 3.4, floorH: 4.6, sign: ['#f0ead9', '#4b5157'] }),
+  prefectureAnnex: (d, r, c) => heritage(d, r, c, { wall: '#f0ead9', trim: '#d6c9a8', roof: '#4b5157', roofType: 'hip', rise: 3, floorH: 4.2 }),
+  cityoffice: (d, r, c) => heritage(d, r, c, { wall: '#ece6d8', trim: '#cfc3a6', roof: '#5d6a70', roofType: 'mansard', rise: 2.6, tower: 'dome', floorH: 4.6, label: '臺中市役所', sign: ['#ece6d8', '#5d6a70'] }),
+  bank: (d, r, c) => heritage(d, r, c, { wall: '#e4ded2', trim: '#f2eee6', roof: '#8d8a84', roofType: 'flat', columns: true, arches: false, floorH: 5 }),
+  church: (d, r, c) => heritage(d, r, c, { wall: '#9e4636', trim: '#e9e2d2', roof: '#4a4f54', roofType: 'gable', rise: 6, tower: 'spire', floorH: 6 }),
+  brick: (d, r, c) => heritage(d, r, c, { wall: '#a24a3a', trim: '#e7dfcf', roof: '#55585a', roofType: 'gable', rise: 3.5, floorH: 4.4 }),
+  warehouse: (d, r, c) => heritage(d, r, c, { wall: '#9b5c46', trim: '#9b5c46', roof: '#4d5154', roofType: 'gable', rise: 3.2, floorH: 6, arches: false }),
+  dojo: (d, r, c) => heritage(d, r, c, { wall: '#5e4838', trim: '#3d2f25', roof: '#3a3d40', roofType: 'hip', rise: 5.5, floorH: 4.6, arches: false }),
+  broadcast: (d, r, c) => heritage(d, r, c, { wall: '#f1ede2', trim: '#d8cfb9', roof: '#a8543d', roofType: 'hip', rise: 3, floorH: 4.2 }),
+  chungyo: (d, r, c) => store(d, r, c, { wall: '#e9e6df', glass: '#7d93a3', text: '中友百貨', signC: ['#e9e6df', '#c8102e'], vsign: true, bands: [[-2.5, 0, '#c9c4b9']] }),
+  taroko: (d, r, c) => store(d, r, c, { wall: '#d9d2c4', glass: '#7d93a3', text: '大魯閣新時代', signC: ['#ffffff', '#d6001c'], bands: [[-2, 0, '#b9b2a4']] }),
+  nlpi: (d, r, c) => shell(d, r, c, '#d4d6d3', '#4d5c66'),
+  zhongshan: (d, r, c) => { styled(d, r, c, 'ribbon', '#ddd6c8', '#a7a29a'); slopeRoof(c, r, d.h + 1, Math.min(6, obb(r).hv * 0.7), 4, C('#c7c2b8'), C('#8f8a80'), 1.2, false); },
+  greenlib: (d, r, c) => { styled(d, r, c, 'glass', '#d9e6ea', '#d0d6d6'); band(c, r, d.h - 1.2, d.h, C('#f4f5f4'), 0.6); },
   opera, cityhall, temple, tent, mrt, greenhouse,
   council: (d, r, c) => tower(d, r, c, { bucket: 'ribbon', wall: '#eceae4', fin: '#f7f6f2', finStep: 2.6, crown: 'glass', signText: '臺中市議會', signC: ['#eceae4', '#1f3a68'] }),
   lin: (d, r, c) => tower(d, r, c, { bucket: 'glass', wall: '#7f97a8', fin: '#eef0f0', finStep: 4.5, crown: 'frame', base: '#5f6a72', signText: '林酒店', signC: ['#2b2f33', '#d9b36c'] }),
@@ -347,6 +518,9 @@ const BUILDERS: Record<string, Builder> = {
   nmns: (d, r, c) => styled(d, r, c, 'stone', '#9c6f58', '#8f8a80', ['#9c6f58', '#f4e9c8']),
 };
 const FAR: Record<string, [string, string]> = {
+  pavilion: ['#f3f1ea', '#4f565c'], market: ['#e8e1d2', '#6e6a63'], marketStall: ['#e8e1d2', '#6e6a63'], station: ['#d3dee4', '#f1f3f4'], oldstation: ['#a8473a', '#3f4448'], prefecture: ['#f0ead9', '#4b5157'], prefectureAnnex: ['#f0ead9', '#4b5157'],
+  cityoffice: ['#ece6d8', '#5d6a70'], bank: ['#e4ded2', '#8d8a84'], church: ['#9e4636', '#4a4f54'], brick: ['#a24a3a', '#55585a'], warehouse: ['#9b5c46', '#4d5154'], dojo: ['#5e4838', '#3a3d40'],
+  broadcast: ['#f1ede2', '#a8543d'], chungyo: ['#e9e6df', '#9fa19e'], taroko: ['#d9d2c4', '#9fa19e'], nlpi: ['#d4d6d3', '#c9cbc7'], zhongshan: ['#ddd6c8', '#c7c2b8'], greenlib: ['#d9e6ea', '#d0d6d6'],
   opera: ['#c9dde0', '#86a564'], cityhall: ['#eef0ef', '#cfd2d2'], council: ['#eceae4', '#bcd2de'], lin: ['#7f97a8', '#a9aba8'], baohui: ['#93a7b5', '#8e979c'], intercon: ['#a7bccb', '#c6d8e2'],
   splendor: ['#8fa6b6', '#a9aba8'], evergreen: ['#c9b9a2', '#a39b90'], sogo: ['#eeeee8', '#9fa19e'], shinkong: ['#ece4d4', '#9fa19e'], topcity: ['#cfd4d8', '#9fa19e'], tiger: ['#3a3f45', '#9fa19e'],
   ikea: ['#0a5aa6', '#8f9496'], carrefour: ['#efefec', '#a2a4a3'], cmp: ['#66775f', '#7d9a5e'], ntmofa: ['#c99d86', '#b5a99c'], dadun: ['#b9826a', '#a69a8c'], nmns: ['#9c6f58', '#8f8a80'],

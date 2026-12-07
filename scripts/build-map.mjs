@@ -24,7 +24,7 @@ const rand = rng(20240607);
 
 // ---------- load ----------
 const nodes = new Map(), ways = new Map(), rels = new Map();
-for (const f of readdirSync('data/raw').filter((f) => f.startsWith(REGION.id))) {
+for (const f of readdirSync('data/raw').filter((f) => f.startsWith(`${REGION.id}_`) && f.endsWith('.json'))) {
   for (const e of JSON.parse(readFileSync(`data/raw/${f}`, 'utf8')).elements) {
     (e.type === 'node' ? nodes : e.type === 'way' ? ways : rels).set(e.id, e);
   }
@@ -592,13 +592,35 @@ const LANDMARKS = [
   { w: 294790917, lm: 'carrefour', mode: 'tag' }, // 家樂福
   // 捷運綠線 elevated stations
   ...[445361570, 862766886, 223060696, 431599603, 862750722, 445362327, 862752390, 862754016, 870627030, 862747116, 862747117, 445365484, 445364426, 862755667].map((w) => ({ w, lm: 'mrt', mode: 'tag' })),
+  // 中區 / 北區 (downtown)
+  { w: 223056023, lm: 'oldstation', mode: 'replace', h: 7.2 }, // 臺中驛 (1917 station building)
+  { w: 442234244, lm: 'station', mode: 'tag' }, // 臺中車站 (2016 elevated station)
+  { w: 1240137344, lm: 'prefecture', mode: 'tag' }, // 臺中州廳
+  ...[1240344546, 1240344547, 1240347186, 1240365916, 1240365918, 1240365919, 1240365920, 1240365922, 1240365923, 1240365926].map((w) => ({ w, lm: 'prefectureAnnex', mode: 'tag' })),
+  { w: 569913342, lm: 'cityoffice', mode: 'tag' }, // 臺中市役所
+  { w: 322820685, lm: 'pavilion', mode: 'replace', h: 4 }, // 台中公園 湖心亭
+  { w: 271452260, lm: 'market', mode: 'tag' }, // 第二市場
+  { w: 325214326, lm: 'bank', mode: 'tag' }, // 臺灣銀行 臺中分行
+  { w: 1097358500, lm: 'church', mode: 'tag' }, // 柳原教會
+  ...[1320731712, 1320735258, 1320735259, 1320735260, 1320735261, 1320735262, 1320735263, 1320735264].map((w) => ({ w, lm: 'warehouse', mode: 'tag' })),
+  { w: 753462308, lm: 'dojo', mode: 'tag' }, // 臺中刑務所演武場
+  { w: 1240674784, lm: 'dojo', mode: 'tag' }, // 臺中刑務所典獄官舍
+  { w: 820348064, lm: 'broadcast', mode: 'tag' }, // 臺中放送局
+  ...[223053792, 223053791, 223053794].map((w) => ({ w, lm: 'chungyo', mode: 'tag' })), // 中友百貨 A/B/C
+  { r: 11523334, lm: 'taroko', mode: 'tag' }, // 大魯閣新時代
+  { w: 240137757, lm: 'nlpi', mode: 'tag' }, // 國立公共資訊圖書館
+  { w: 325022102, lm: 'zhongshan', mode: 'tag' }, // 中山堂
+  { w: 485125572, lm: 'greenlib', mode: 'tag' }, // 臺中綠美圖
 ];
 {
   let nRep = 0, nTag = 0, found = 0;
   const named = new Set();
   for (const L of LANDMARKS) {
-    const w = ways.get(L.w); if (!w) continue;
-    const ring = cleanRing(wayPts(w)); if (!ring) continue;
+    let w = L.w ? ways.get(L.w) : rels.get(L.r), pts = null;
+    if (!w) { console.log('  landmark outline not found:', L.w ? `way ${L.w}` : `relation ${L.r}`, L.lm); continue; }
+    if (L.r) { const outer = assembleRings(w.members.filter((m) => m.type === 'way' && m.role === 'outer').map((m) => ways.get(m.ref)).filter(Boolean)); pts = outer.sort((p, q) => Math.abs(area(q)) - Math.abs(area(p)))[0]; }
+    else pts = wayPts(w);
+    const ring = pts && cleanRing(pts); if (!ring) { console.log('  landmark outline unusable:', L.w || L.r, L.lm); continue; }
     found++;
     const name = w.tags?.name || '';
     const [a, b, c, d] = bboxOf(ring);
@@ -610,8 +632,16 @@ const LANDMARKS = [
       realBlds.push({ id: L.w, ring, A: area(ring), kind: w.tags.building || 'yes', h: L.h, mh: 0, name, lv: 0, lm: L.lm });
     } else {
       const hit = realBlds.filter((o) => inside(o) && (!L.minH || o.h >= L.minH) && (!L.maxH || o.h <= L.maxH) && (L.lm === 'mrt' || !o.lm || o.lm === 'nmns'));
+      if (!hit.length) { // the official map has nothing inside this outline (new or elevated building): use the outline itself
+        const lv = parseFloat(w.tags?.['building:levels']) || 2;
+        realBlds.push({ id: L.w || L.r, ring, A: area(ring), kind: w.tags?.building || 'yes', h: lv * 3.2 + 0.8, mh: 0, name, lv, lm: L.lm }); nRep++; continue;
+      }
       for (const o of hit) o.lm = L.lm;
       nTag += hit.length;
+      if (L.lm === 'market') { // 第二市場: the 六角樓 stands at the middle of the block, the other parts are plain market stalls
+        const m = centroid(ring), hub = hit.reduce((p, q) => (Math.hypot(...centroid(q.ring).map((v, k) => v - m[k])) < Math.hypot(...centroid(p.ring).map((v, k) => v - m[k])) ? q : p));
+        for (const o of hit) if (o !== hub) o.lm = 'marketStall';
+      }
       // the largest part carries the name sign
       const big = hit.sort((p, q) => q.A - p.A)[0];
       if (big && name && !named.has(name) && L.lm !== 'nmns') { big.name = name; named.add(name); }
@@ -868,11 +898,12 @@ if (ortho) {
 
 // ---------- spawn + cars ----------
 const shizheng = roadList.filter((r) => r.name === '市政路');
+const [sx0, sz0] = project(24.1575, 120.6445); // spawn near 台中七期 (the original map centre), not the region centre
 let best = null;
 for (const r of shizheng) for (let i = 0; i < r.pts.length - 1; i++) {
   const [A, B] = [r.pts[i], r.pts[i + 1]]; const L = Math.hypot(B[0] - A[0], B[1] - A[1]);
   if (L < 30) continue;
-  const m = [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2]; const d = Math.hypot(m[0], m[1]);
+  const m = [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2]; const d = Math.hypot(m[0] - sx0, m[1] - sz0);
   if (!best || d < best.d) best = { d, A, B, L, r };
 }
 if (!best) throw new Error('市政路 not found in region');
