@@ -3,6 +3,8 @@ import type { Chunk } from './world/chunk';
 
 export type R = typeof RAPIER;
 export { RAPIER };
+/** Collision groups for rays that should only see the static world + player vehicles (not traffic / pedestrians). */
+export const WORLD_ONLY = 0x00010001;
 
 /** Rapier world + on-demand static colliders per chunk. */
 export class Physics {

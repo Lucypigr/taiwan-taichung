@@ -30,14 +30,22 @@
 觸控裝置會自動切換成手機操作，按「點擊開始」後嘗試全螢幕並鎖定橫向（Android Chrome 支援；iPhone Safari 不支援全螢幕，可「加入主畫面」取得較大畫面）。
 直拿手機時會提示橫放。手機版預設關閉陰影以維持流暢度。桌機網址加 `?touch` 可強制顯示觸控介面（測試用）。
 
-網址加 `?low` 可關閉陰影與抗鋸齒（低階顯卡）。
+網址加 `?low` 可關閉陰影與抗鋸齒（低階顯卡）；加 `?notraffic` 可關閉車流與行人。
+
+### 車流與行人
+
+玩家周圍約 300 m 內會有行駛中的汽車、機車和走在人行道上的行人（桌機約 70 輛車、60 台機車、100 位行人；手機減半）。
+- 沿 OSM 真實道路網行駛：靠右、依道路寬度分車道，機車騎在最外側；路口依轉彎角度選路並以曲線轉彎，單行道只能順向進入。
+- 跟車減速、遇到玩家或停著的車會停下，超過 4 秒會換車道或往左閃過；在 OSM 標示號誌的主要路口依兩向時相（綠 27 s、黃 3 s）停等紅燈。
+- 行人走人行道或步道，被擋住會掉頭；最靠近玩家的車與行人有碰撞體（開車撞上會被擋下）。
+- 純屬模擬氛圍：車流密度、號誌時相與路線都是程序化產生，不是實際交通資料。
 
 ## 開發
 
 ```bash
 npm install
 npm run dev        # 本機開發
-npm test           # 地圖資料驗證 + 無頭物理測試（車輛、角色碰撞）
+npm test           # 地圖資料驗證 + 無頭物理測試（車輛、角色碰撞）+ 車流模擬測試
 npm run build      # 輸出 dist/
 node tests/smoke.mjs         # 瀏覽器整合測試（需 Playwright + Chromium，會截圖到 tests/out）
 node tests/touch-smoke.mjs   # 手機橫屏觸控測試（模擬 Pixel 7）
@@ -64,6 +72,7 @@ npm run data:build   # 合併、清理、投影、切塊 → public/data/<region
 scripts/        OSM 下載與轉換（道路、建築、綠地、河川、標線、斑馬線、紅綠燈、路燈、行道樹、機車）
 src/world/      程序化城市：builder（幾何）、buildings（台灣建築樣式）、landmarks（手工地標模型）、props（Instanced 街道物件）、
                 chunk（單一區塊）、chunkManager（動態載入 / LOD / 碰撞體按需建立）、textures（Canvas 程序化貼圖）
+src/world/traffic.ts  車流與行人（路網跟隨、車道、跟車、紅綠燈、路口曲線、行人步行動畫）
 src/physics.ts  Rapier 世界、區塊碰撞體
 src/player.ts   第三人稱角色（KinematicCharacterController）
 src/vehicle.ts  車輛（DynamicRayCastVehicleController）

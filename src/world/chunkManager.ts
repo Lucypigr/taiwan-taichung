@@ -77,6 +77,9 @@ export class ChunkManager {
     }
   }
 
+  get chunkSize() { return this.m.chunkSize; }
+  get halfSize() { return this.m.halfSize; }
+
   /** True once all chunks within `r` of the point are loaded (used for the loading screen). */
   readyAround(p: THREE.Vector3, r = 150) {
     return this.m.chunks.every((k) => this.rectDist(k, p.x, p.z) > r || this.chunks.has(k) || this.failed.has(k));

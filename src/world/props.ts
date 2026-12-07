@@ -17,7 +17,7 @@ export function propGeos() {
 
   // faceted crown blob with per-face shade variation
   const blob = (g: GeoBuilder, x: number, y: number, z: number, r: number, sy: number, base: string, seed: number) => {
-    const ico = new THREE.IcosahedronGeometry(r, 0).toNonIndexed();
+    const ico0 = new THREE.IcosahedronGeometry(r, 0), ico = ico0.index ? ico0.toNonIndexed() : ico0;
     ico.scale(1, sy, 1); ico.translate(x, y, z); ico.computeVertexNormals();
     const p = ico.getAttribute('position'), n = ico.getAttribute('normal');
     for (let i = 0; i < p.count; i += 3) {

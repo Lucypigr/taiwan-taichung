@@ -7,6 +7,7 @@ import { CameraRig } from './camera';
 import { Player } from './player';
 import { Vehicle } from './vehicle';
 import { isTouch, TouchControls, goFullscreenLandscape } from './touch';
+import { Traffic } from './world/traffic';
 
 const REGION = 'taichung';
 const DATA_URL = `${import.meta.env.BASE_URL}data/${REGION}`; // relative base -> works on GitHub Pages sub-paths
@@ -75,11 +76,13 @@ async function main() {
   const cars = manifest.cars.map((c) => new Vehicle(physics, c, c.heading, c.color));
   for (const c of cars) scene.add(c.mesh);
   let driving: Vehicle | null = null;
+  // ambient traffic + pedestrians (?notraffic to turn off); fewer agents on phones
+  const traffic = params.has('notraffic') ? null : new Traffic(scene, chunks, physics, TOUCH ? { cars: 30, scooters: 30, peds: 45 } : { cars: 70, scooters: 60, peds: 100 });
 
   const start = $('start') as HTMLButtonElement;
   start.disabled = false; start.textContent = '點擊開始';
   start.onclick = () => { $('overlay').classList.add('hidden'); if (touch) goFullscreenLandscape(); else input.lock(); };
-  (window as any).__game = { scene, physics, chunks, player, cars, cam, renderer, get driving() { return driving; }, input };
+  (window as any).__game = { scene, physics, chunks, player, cars, cam, renderer, traffic, get driving() { return driving; }, input };
 
   const clock = new THREE.Clock();
   let acc = 0, hudT = 0, frames = 0, fps = 0, fpsT = 0;
@@ -126,6 +129,12 @@ async function main() {
     }
     player.sync();
     for (const c of cars) c.sync();
+    if (traffic) { // player + the drivable cars are obstacles traffic stops for (front/back points along each car)
+      const ob = traffic.obstacles; ob.length = 0;
+      if (!driving) ob.push({ x: player.position.x, z: player.position.z, r: 0.45 });
+      for (const c of cars) { const p = c.position, f = new THREE.Vector3(1, 0, 0).applyQuaternion(c.quaternion); for (const k of [-1.4, 0, 1.4]) ob.push({ x: p.x + f.x * k, z: p.z + f.z * k, r: 1.0 }); }
+      traffic.update(dt, driving ? driving.position : player.position);
+    }
 
     // ---- camera + streaming ----
     const focus = driving ? driving.position : player.position;
@@ -146,7 +155,8 @@ async function main() {
       hudT = 0.25;
       const st = chunks.stats, info = renderer.info.render;
       $('loc').textContent = chunks.roadNameAt(focus) || manifest.name;
-      $('stats').textContent = `FPS ${fps} · draw ${info.calls} · tris ${(info.triangles / 1000).toFixed(0)}k\nchunks ${st.loaded} (detail ${st.detail}) · colliders ${physics.colliderChunks}\nx ${focus.x.toFixed(0)} z ${focus.z.toFixed(0)}`;
+      const tc = traffic?.counts;
+      $('stats').textContent = `FPS ${fps} · draw ${info.calls} · tris ${(info.triangles / 1000).toFixed(0)}k\nchunks ${st.loaded} (detail ${st.detail}) · colliders ${physics.colliderChunks}${tc ? ` · 車 ${tc[0]} 機車 ${tc[1]} 行人 ${tc[2]}` : ''}\nx ${focus.x.toFixed(0)} z ${focus.z.toFixed(0)}`;
       const near = !driving && !!nearestCar();
       if (touch) {
         touch.update({ driving: !!driving, nearCar: near, canReset: !!driving?.flipped });

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { RAPIER, type Physics } from './physics';
+import { RAPIER, WORLD_ONLY, type Physics } from './physics';
 import type { Input } from './input';
 
 /** Third-person orbit/follow camera with simple collision against world geometry. */
@@ -23,7 +23,7 @@ export class CameraRig {
     const dir = new THREE.Vector3(Math.sin(this.yaw) * Math.cos(this.pitch), Math.sin(this.pitch), Math.cos(this.yaw) * Math.cos(this.pitch));
     // collision: shorten the boom if something is in the way
     this.ray.origin = { x: pivot.x, y: pivot.y, z: pivot.z }; this.ray.dir = { x: dir.x, y: dir.y, z: dir.z };
-    const hit = this.physics.world.castRay(this.ray, this.wantDist, true, undefined, undefined, undefined, opts.exclude);
+    const hit = this.physics.world.castRay(this.ray, this.wantDist, true, undefined, WORLD_ONLY, undefined, opts.exclude);
     const maxD = hit ? Math.max(0.8, hit.timeOfImpact - 0.3) : this.wantDist;
     this.dist = Math.min(maxD, THREE.MathUtils.lerp(this.dist, this.wantDist, Math.min(1, dt * 4)));
     this.cam.position.copy(pivot).addScaledVector(dir, this.dist);
