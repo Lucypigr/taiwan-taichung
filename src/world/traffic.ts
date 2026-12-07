@@ -113,7 +113,7 @@ export class Traffic {
   obstacles: { x: number; z: number; r: number }[] = [];
   /** moving player vehicles that can hit pedestrians (set by main every frame) */
   hitters: Hitter[] = [];
-  stats = { shattered: 0, chases: 0, caught: 0, redRuns: 0 };
+  stats = { shattered: 0, reckless: 0, chases: 0, caught: 0, redRuns: 0 };
   /** latest notable event for the HUD */
   message = ''; messageT = 0;
   private edges = new Map<number, Edge>();
@@ -394,9 +394,10 @@ export class Traffic {
 
   // ---------------- reckless drivers + police ----------------
   private pickReckless(fx: number, fz: number) {
-    const c = this.agents.filter((a) => a.kind === Kind.Car && !a.conn && !a.police && Math.hypot(a.x - fx, a.z - fz) > 50 && Math.hypot(a.x - fx, a.z - fz) < 200);
+    const c = this.agents.filter((a) => a.kind === Kind.Car && !a.conn && !a.police && Math.hypot(a.x - fx, a.z - fz) > 40 && Math.hypot(a.x - fx, a.z - fz) < 160);
     const a = c[(Math.random() * c.length) | 0]; if (!a) return;
     a.reckless = true; a.vmax = Math.max(a.vmax * 1.5, 17); a.badT = 0; a.trail = [{ e: a.e, dir: a.dir }];
+    this.stats.reckless++;
   }
   private startChase(v: Agent) {
     if (this.agents.some((a) => a.police && a.chase)) return true;
@@ -509,7 +510,7 @@ export class Traffic {
     const keep: Agent[] = [];
     for (const a of this.agents) {
       if (a.kind === Kind.Ped ? this.stepPed(a, dt) : this.stepVehicle(a, dt)) {
-        const d = Math.hypot(a.x - fx, a.z - fz), far = a.kind === Kind.Ped ? 200 : 340;
+        const d = Math.hypot(a.x - fx, a.z - fz), far = a.kind === Kind.Ped ? 200 : a.reckless || (a.police && a.chase) ? 600 : 340;
         if (d > far || (a.wait > 25 && d > 70)) { if (a.police && a.chase) this.endChase(a); continue; }
         keep.push(a);
       } else if (a.police && a.chase) this.endChase(a);
@@ -569,7 +570,8 @@ export class Traffic {
     // ---- obstacles ahead: vehicles in the same direction, pedestrians, the player ----
     let gap = Infinity, leader: Agent | null = null, onRed = false, yieldJ = false;
     const look = 6 + a.v * 2.5;
-    if (a.ghost > 0) a.ghost -= dt;
+    if (a.ghost > 0 && (a.ghost -= dt) <= 0) // finish passing through before colliding again
+      for (const b of this.agents) if (b !== a && b.kind !== Kind.Ped && Math.abs(b.x - a.x) < 4.5 && Math.abs(b.z - a.z) < 4.5 && Math.hypot(b.x - a.x, b.z - a.z) < (a.kind + b.kind === 0 ? 4.6 : 3)) { a.ghost = 0.3; break; }
     for (const b of this.agents) {
       if (b === a || (a.ghost > 0 && b.kind !== Kind.Ped)) continue;
       const dx = b.x - a.x, dz = b.z - a.z; if (Math.abs(dx) > look + 3 || Math.abs(dz) > look + 3) continue;
@@ -643,7 +645,7 @@ export class Traffic {
     if (a.reckless) { // weave between lanes
       a.badT += dt;
       if ((a.weaveT -= dt) <= 0) { a.weaveT = 1.8 + Math.random() * 2; if (this.multiLane(a)) a.lane = Math.random(); }
-      if (a.badT > 45) a.badT = this.startChase(a) ? -999 : 35;
+      if (a.badT > 20) a.badT = this.startChase(a) ? -999 : 12;
     }
     if (chasing && a.chase!.pulled <= 0) { // stuck behind traffic: overtake on the other side of the road with the siren on
       a.idle = a.v < 1.5 && gap < 12 ? a.idle + dt : 0;
