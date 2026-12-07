@@ -113,19 +113,21 @@ export class SignAtlas {
   constructor() { this.canvas.width = 1024; this.canvas.height = 512; this.g = this.canvas.getContext('2d')!; }
   private style(seed: number) { return SIGN_COLORS[Math.floor(rng(seed)() * SIGN_COLORS.length)]; }
   /** returns uv rect [u0,v0,u1,v1] or null if full */
-  horizontal(text: string, seed: number): number[] | null {
+  horizontal(text: string, seed: number, colors?: [string, string]): number[] | null {
     if (this.h >= 32) return null;
-    const i = this.h++, x = (i % 4) * 128, y = Math.floor(i / 4) * 64; const [bg, fg] = this.style(seed); const g = this.g;
-    g.fillStyle = bg; g.fillRect(x, y, 128, 64); g.strokeStyle = fg; g.lineWidth = 3; g.strokeRect(x + 3, y + 3, 122, 58);
+    const i = this.h++, x = (i % 4) * 128, y = Math.floor(i / 4) * 64; const [bg, fg] = colors ?? this.style(seed); const g = this.g;
+    g.fillStyle = bg; g.fillRect(x, y, 128, 64);
+    if (!colors) { g.strokeStyle = fg; g.lineWidth = 3; g.strokeRect(x + 3, y + 3, 122, 58); }
     g.fillStyle = fg; g.textAlign = 'center'; g.textBaseline = 'middle';
     const t = text.slice(0, 10); const size = Math.min(40, Math.floor(116 / Math.max(1, t.length)) * 1.0);
     g.font = `bold ${size}px ${FONT}`; g.fillText(t, x + 64, y + 34, 118);
     return [x / 1024, 1 - (y + 64) / 512, (x + 128) / 1024, 1 - y / 512];
   }
-  vertical(text: string, seed: number): number[] | null {
+  vertical(text: string, seed: number, colors?: [string, string]): number[] | null {
     if (this.v >= 16) return null;
-    const i = this.v++, x = 512 + (i % 8) * 64, y = Math.floor(i / 8) * 256; const [bg, fg] = this.style(seed + 7); const g = this.g;
-    g.fillStyle = bg; g.fillRect(x, y, 64, 256); g.strokeStyle = fg; g.lineWidth = 3; g.strokeRect(x + 3, y + 3, 58, 250);
+    const i = this.v++, x = 512 + (i % 8) * 64, y = Math.floor(i / 8) * 256; const [bg, fg] = colors ?? this.style(seed + 7); const g = this.g;
+    g.fillStyle = bg; g.fillRect(x, y, 64, 256);
+    if (!colors) { g.strokeStyle = fg; g.lineWidth = 3; g.strokeRect(x + 3, y + 3, 58, 250); }
     g.fillStyle = fg; g.textAlign = 'center'; g.textBaseline = 'middle';
     const chars = [...text].slice(0, 6); const step = 240 / Math.max(chars.length, 3);
     g.font = `bold ${Math.min(46, step * 0.9)}px ${FONT}`;

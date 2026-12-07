@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { GeoBuilder, col } from './builder';
 
 /** Low-poly prop geometries in local space (+z = facing direction). Built once, shared by all chunks. */
-export type PropKind = 'lamp' | 'tree' | 'treeTall' | 'treeFar' | 'bush' | 'car' | 'scooter' | 'tlPole' | 'tlArm' | 'tlHead' | 'ac' | 'tank' | 'busstop' | 'pillar';
+export type PropKind = 'lamp' | 'tree' | 'treeTall' | 'alstonia' | 'treeTier' | 'palm' | 'cypress' | 'treeSmall' | 'banyan' | 'luan' | 'treeFar' | 'bush' | 'car' | 'scooter' | 'tlPole' | 'tlArm' | 'tlHead' | 'ac' | 'tank' | 'busstop' | 'pillar';
 let geos: Record<PropKind, THREE.BufferGeometry> | null = null;
 
 export function propGeos() {
@@ -34,6 +34,56 @@ export function propGeos() {
   const treeTall = G();
   treeTall.cylinder(0, 0, 0, 0.2, 3.5, bark, 5);
   blob(treeTall, 0, 7.2, 0, 2.0, 2.3, '#3f7234', 4);
+  // 黑板樹: tall oval crown with soft whorled tiers, dark glossy green
+  const alstonia = G();
+  alstonia.cylinder(0, 0, 0, 0.24, 8, bark, 5);
+  [[4.4, 2.7, 0.42], [6.1, 2.6, 0.45], [7.8, 2.2, 0.45], [9.4, 1.6, 0.5], [10.6, 0.9, 0.7]].forEach(([y, r, sy], i) => {
+    blob(alstonia, 0, y, 0, r, sy, '#3f7a34', 70 + i);
+    blob(alstonia, r * 0.45, y + 0.3, r * 0.3, r * 0.6, sy, '#4a8a3c', 75 + i);
+  });
+  // 小葉欖仁: straight trunk with flat, airy horizontal whorls, light green
+  const treeTier = G();
+  treeTier.cylinder(0, 0, 0, 0.2, 9.6, bark, 5);
+  [[4.6, 3.3], [6.3, 2.8], [7.9, 2.1], [9.3, 1.3]].forEach(([y, r], i) => {
+    blob(treeTier, 0, y, 0, r, 0.22, '#5f9a45', 10 + i);
+    blob(treeTier, r * 0.35, y + 0.15, -r * 0.3, r * 0.6, 0.25, '#6aa64c', 20 + i);
+  });
+  // palm (大王椰子): tall smooth grey trunk, drooping fronds
+  const palm = G();
+  palm.cylinder(0, 0, 0, 0.3, 11.5, col('#b3ada2'), 7);
+  palm.cylinder(0, 10.4, 0, 0.36, 1.6, col('#6f8f4a'), 7); // crown shaft
+  blob(palm, 0, 12.1, 0, 0.7, 0.8, '#4f7f37', 30);
+  for (let i = 0; i < 9; i++) {
+    const a = (i / 9) * Math.PI * 2 + 0.3, ca = Math.cos(a), sa = Math.sin(a), droop = i % 2 ? 1.6 : 2.4;
+    const base: [number, number, number] = [0, 12.1, 0], mid: [number, number, number] = [ca * 2.2, 12.8, sa * 2.2], tip: [number, number, number] = [ca * 4.3, 12.1 - droop, sa * 4.3];
+    const w = 0.55, px = -sa * w, pz = ca * w, fc = col(i % 2 ? '#4c7d35' : '#5b8c3e');
+    for (const up of [1, -1] as const) {
+      palm.tri(base, [mid[0] + px, mid[1], mid[2] + pz], [mid[0] - px, mid[1], mid[2] - pz], fc, undefined, undefined, undefined, [0, up, 0]);
+      palm.tri([mid[0] + px, mid[1], mid[2] + pz], tip, [mid[0] - px, mid[1], mid[2] - pz], fc, undefined, undefined, undefined, [0, up, 0]);
+    }
+  }
+  // swamp cypress (落羽松): narrow cone, rust-brown in December
+  const cypress = G();
+  cypress.cylinder(0, 0, 0, 0.25, 2.2, bark, 5);
+  for (let i = 0; i < 7; i++) {
+    const a0 = (i / 7) * Math.PI * 2, a1 = ((i + 1) / 7) * Math.PI * 2, r = 2.9;
+    const c = col('#9c6236').multiplyScalar(0.8 + ((i * 37) % 10) / 30);
+    cypress.tri([Math.cos(a0) * r, 1.8, Math.sin(a0) * r], [Math.cos(a1) * r, 1.8, Math.sin(a1) * r], [0, 11.5, 0], c, undefined, undefined, undefined, [Math.cos((a0 + a1) / 2), 0.3, Math.sin((a0 + a1) / 2)]);
+    cypress.tri([Math.cos(a0) * r, 1.8, Math.sin(a0) * r], [Math.cos(a1) * r, 1.8, Math.sin(a1) * r], [0, 1.2, 0], c.clone().multiplyScalar(0.7), undefined, undefined, undefined, [0, -1, 0]);
+  }
+  // small flowering street tree (櫻花 / 羊蹄甲 / 水黃皮 / 阿勃勒 …): short trunk, compact round crown
+  const treeSmall = G();
+  treeSmall.cylinder(0, 0, 0, 0.14, 2.6, bark, 5);
+  blob(treeSmall, 0, 4.1, 0, 2.1, 0.8, '#5e9a46', 40); blob(treeSmall, 1.0, 3.6, 0.6, 1.4, 0.8, '#6aa34d', 41);
+  // banyan (榕樹): thick short trunk, very wide dense dark dome
+  const banyan = G();
+  banyan.cylinder(0, 0, 0, 0.5, 3.2, col('#7a6e62'), 6);
+  blob(banyan, 0, 5.6, 0, 4.4, 0.6, '#3b7230', 50); blob(banyan, 2.8, 4.9, 1.2, 3.0, 0.65, '#437c35', 51); blob(banyan, -2.6, 5.0, -1.5, 3.1, 0.62, '#36692c', 52); blob(banyan, 0.5, 4.8, -2.9, 2.6, 0.65, '#3f7632', 53);
+  // 臺灣欒樹 in early winter: round green crown topped with pink-brown seed capsules
+  const luan = G();
+  luan.cylinder(0, 0, 0, 0.2, 4.4, bark, 5);
+  blob(luan, 0, 6.6, 0, 3.0, 0.8, '#5d8f3f', 60); blob(luan, 1.6, 6.1, 1.0, 2.0, 0.8, '#668f41', 61);
+  for (const [x, y, z, r] of [[0.4, 8.2, 0.2, 1.9], [-1.5, 7.7, -0.7, 1.5], [1.7, 7.3, -1.3, 1.4], [-0.5, 7.5, 1.7, 1.5], [2.3, 6.9, 1.3, 1.1]]) blob(luan, x, y, z, r, 0.45, '#a87a62', 62 + Math.round(x * 10));
   // far LOD: single blob
   const treeFar = G();
   treeFar.box(0, 2.5, 0, 0.2, 2.5, 0.2, 0, bark); blob(treeFar, 0, 7, 0, 3.2, 0.8, '#4b8539', 5);
@@ -71,9 +121,22 @@ export function propGeos() {
   const bs = G(); bs.cylinder(0, 0, 0, 0.05, 2.6, grey, 5); bs.box(0, 2.45, 0, 0.3, 0.25, 0.03, 0, col('#1e64b4'));
   const pillar = G(); pillar.cylinder(0, 0, 0, 1.05, 9.5, col('#bdbab2'), 10); pillar.box(0, 9.45, 0, 4.4, 0.55, 1.3, 0, col('#c4c1b9')); // MRT pier with T-cap
 
-  geos = { lamp: lamp.build(), tree: tree.build(), treeTall: treeTall.build(), treeFar: treeFar.build(), bush: bush.build(), car: car.build(), scooter: sc.build(), tlPole: tlPole.build(), tlArm: tlArm.build(), tlHead: tlHead.build(), ac: ac.build(), tank: tank.build(), busstop: bs.build(), pillar: pillar.build() };
+  geos = { lamp: lamp.build(), tree: tree.build(), treeTall: treeTall.build(), alstonia: alstonia.build(), treeTier: treeTier.build(), palm: palm.build(), cypress: cypress.build(), treeSmall: treeSmall.build(), banyan: banyan.build(), luan: luan.build(), treeFar: treeFar.build(), bush: bush.build(), car: car.build(), scooter: sc.build(), tlPole: tlPole.build(), tlArm: tlArm.build(), tlHead: tlHead.build(), ac: ac.build(), tank: tank.build(), busstop: bs.build(), pillar: pillar.build() };
   return geos;
 }
+
+/** Tree model per kind code in ChunkData.tk (scripts/build-map.mjs), with a colour tint per kind. */
+export const TREE_KINDS: { kind: PropKind; tint: number; far: string }[] = [
+  { kind: 'tree', tint: 1, far: '#4b8539' }, // 0 broad (樟樹、茄冬 …)
+  { kind: 'treeTall', tint: 1, far: '#3f7234' }, // 1 upright (光蠟樹、桃花心木 …)
+  { kind: 'alstonia', tint: 1, far: '#3e6f31' }, // 2 黑板樹
+  { kind: 'treeTier', tint: 1.15, far: '#6ea04c' }, // 3 小葉欖仁
+  { kind: 'palm', tint: 1, far: '#4f7f37' }, // 4 大王椰子
+  { kind: 'cypress', tint: 1, far: '#a5632f' }, // 5 落羽松 (winter colour)
+  { kind: 'treeSmall', tint: 1, far: '#5e9a46' }, // 6 flowering small trees
+  { kind: 'banyan', tint: 1, far: '#3b7230' }, // 7 榕樹
+  { kind: 'luan', tint: 1, far: '#7d8247' }, // 8 臺灣欒樹
+];
 
 const _o = new THREE.Object3D();
 const SCOOTER_COLORS = ['#e8e8e8', '#c43b3b', '#3a6fb7', '#2b2b2b', '#e6c229'].map((c) => new THREE.Color(c));

@@ -24,29 +24,38 @@ async function main() {
   renderer.setSize(innerWidth, innerHeight);
   renderer.shadowMap.enabled = !LOW && !TOUCH; // phones: no shadow pass
   renderer.shadowMap.type = THREE.PCFShadowMap;
+  // filmic tone curve: softer highlights on white façades, deeper shade, closer to a photo of a hazy Taichung afternoon
+  renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.25;
 
   const scene = new THREE.Scene();
-  const SKY = new THREE.Color('#a9cbe8');
-  scene.background = SKY;
-  scene.fog = new THREE.Fog(SKY, 180, 600);
+  // Taichung's typical sky: clear blue overhead fading to a pale grey haze at the horizon; distance fog uses the haze colour
+  const HAZE = new THREE.Color('#d3dbde'), ZENITH = new THREE.Color('#7fa9d6');
+  scene.background = HAZE;
+  scene.fog = new THREE.Fog(HAZE, 150, 620);
+  const skyGeo = new THREE.SphereGeometry(800, 24, 12), skyCol: number[] = [], sp = skyGeo.getAttribute('position');
+  for (let i = 0; i < sp.count; i++) { const t = Math.max(0, sp.getY(i) / 800); const c = HAZE.clone().lerp(ZENITH, Math.pow(t, 0.55)); skyCol.push(c.r, c.g, c.b); }
+  skyGeo.setAttribute('color', new THREE.Float32BufferAttribute(skyCol, 3));
+  const sky = new THREE.Mesh(skyGeo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide, fog: false, depthWrite: false, toneMapped: false }));
+  sky.renderOrder = -1; sky.frustumCulled = false; scene.add(sky);
   if (TOUCH) { // phones: smaller detail/streaming radii, fog hides the nearer far plane
     Object.assign(LOD, { load: 460, unload: 560, detail: 150, detailHyst: 25 });
     scene.fog.near = 140; scene.fog.far = 440;
   }
   const cam = new THREE.PerspectiveCamera(65, innerWidth / innerHeight, 0.4, 900);
-  scene.add(new THREE.HemisphereLight(0xdde9f5, 0x8f8a7c, 1.6));
-  const sun = new THREE.DirectionalLight(0xfff2dd, 2.2);
+  scene.add(new THREE.HemisphereLight(0xd6e2ee, 0x8a8270, 1.45));
+  const sun = new THREE.DirectionalLight(0xffeccc, 2.5); // warm, low winter sun (24°N)
   sun.castShadow = !LOW && !TOUCH;
   sun.shadow.mapSize.set(2048, 2048);
   const S = 70; Object.assign(sun.shadow.camera, { left: -S, right: S, top: S, bottom: -S, near: 1, far: 400 });
   sun.shadow.bias = -0.0005; sun.shadow.normalBias = 0.4;
   scene.add(sun, sun.target);
-  const SUN_DIR = new THREE.Vector3(-0.45, 0.8, 0.35).normalize();
+  const SUN_DIR = new THREE.Vector3(-0.42, 0.66, 0.62).normalize(); // south-west, ~40° elevation
 
   addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); cam.aspect = innerWidth / innerHeight; cam.updateProjectionMatrix(); });
 
   const manifest = (await (await fetch(`${DATA_URL}/manifest.json`)).json()) as Manifest;
-  const govSrc = (manifest.sources ?? []).map((s) => ` · 建物：<a href="${s.url}" target="_blank" rel="noopener">${s.publisher}</a>（政府資料開放授權）`).join('');
+  const srcs = manifest.sources ?? [];
+  const govSrc = srcs.length ? ` · 政府開放資料：${srcs.map((s) => `<a href="${s.url}" target="_blank" rel="noopener">${s.publisher}</a>`).join('、')}（政府資料開放授權條款）` : '';
   $('attr').innerHTML = `地圖資料 © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors (ODbL)${govSrc} · 建築外觀為程序化生成`;
   const physics = await Physics.create(manifest.halfSize);
   const chunks = new ChunkManager(scene, manifest, DATA_URL, physics);
@@ -126,7 +135,7 @@ async function main() {
     const ov = (window as any).__camOverride as number[] | undefined; // debug/test hook: [x,y,z,targetX,targetZ]
     if (ov) { cam.position.set(ov[0], ov[1], ov[2]); cam.lookAt(ov[3], 0, ov[4]); }
     chunks.update(focus);
-    sun.position.copy(focus).addScaledVector(SUN_DIR, 200); sun.target.position.copy(focus);
+    sun.position.copy(focus).addScaledVector(SUN_DIR, 200); sun.target.position.copy(focus); sky.position.copy(cam.position);
 
     renderer.render(scene, cam);
 

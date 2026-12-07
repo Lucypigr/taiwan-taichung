@@ -24,11 +24,20 @@ const rand = rng(20240607);
 
 // ---------- load ----------
 const nodes = new Map(), ways = new Map(), rels = new Map();
-for (const f of readdirSync('data/raw').filter((f) => f.startsWith(REGION.id))) {
+for (const f of readdirSync('data/raw').filter((f) => f.startsWith(`${REGION.id}_`) && f.endsWith('.json'))) {
   for (const e of JSON.parse(readFileSync(`data/raw/${f}`, 'utf8')).elements) {
     (e.type === 'node' ? nodes : e.type === 'way' ? ways : rels).set(e.id, e);
   }
 }
+// surveyed street trees with species (臺中市主要道路喬木植栽, scripts/fetch-trees.mjs)
+const TREES_FILE = `data/sources/${REGION.id}_trees.json.gz`;
+const treeSrc = existsSync(TREES_FILE) ? JSON.parse(gunzipSync(readFileSync(TREES_FILE)).toString('utf8')) : null;
+const survey = treeSrc ? Array.from({ length: treeSrc.trees.length / 7 }, (_, j) => { const t = treeSrc.trees.slice(j * 7, j * 7 + 7); return { x: t[0], z: t[1], sp: treeSrc.species[t[2]], h: t[3], road: t[5] }; }) : null;
+const surveyAt = new Map(); // "x,z" (rounded like the chunk data) -> surveyed tree
+// measurements from the aerial orthophoto (scripts/sample-ortho.mjs): roof colours + real tree positions
+const ORTHO_FILE = `data/sources/${REGION.id}_ortho.json.gz`;
+const ortho = existsSync(ORTHO_FILE) ? JSON.parse(gunzipSync(readFileSync(ORTHO_FILE)).toString('utf8')) : null;
+const roofColor = new Map(); if (ortho) for (let i = 0; i < ortho.roofs.length; i += 2) roofColor.set(ortho.roofs[i], ortho.roofs[i + 1]);
 const P = new Map();
 const pt = (id) => {
   let p = P.get(id);
@@ -150,6 +159,7 @@ const C = (key) => {
   return chunks.get(key);
 };
 const flat = (pts) => pts.flatMap((p) => [r1(p[0]), r1(p[1])]);
+const ruleTree = (x, z, sc) => { if (!ortho) addPoint('trees', x, z, sc); }; // guessed trees, only without aerial data
 const addPoint = (list, x, z, ...rest) => { const k = chunkOf(x, z); if (k) (C(k)[list] ||= []).push(r1(x), r1(z), ...rest.map(r2)); };
 
 // ---------- roads ----------
@@ -301,14 +311,14 @@ for (const r of roadList) {
     if (r.sw >= 3 || (rank >= 3 && r.sw > 0)) {
       for (let s = s0 + 3 + R() * 3; s < s1 - 2; s += 7.5 + R() * 2) {
         if (nearLamp(s)) continue;
-        for (const side of sides) { const p = at(s, side * (r.width / 2 + Math.min(1.0, r.sw * 0.4))); addPoint('trees', p[0], p[1], 0.95 + R() * 0.4); }
+        for (const side of sides) { const p = at(s, side * (r.width / 2 + Math.min(1.0, r.sw * 0.4))); ruleTree(p[0], p[1], 0.95 + R() * 0.4); }
       }
       // continuous low hedge (綠籬) along the curb
       if (r.sw >= 3) for (const side of sides) { const p = at(s0 + 1, side * (r.width / 2 + 1.0)), q = at(s1 - 1, side * (r.width / 2 + 1.0)); pushSeg('hg', p, q, 1.3); }
     } else if (r.sw > 0) {
       for (let s = s0 + 4 + R() * 6; s < s1 - 3; s += 10 + R() * 8) {
         if (R() < 0.35 || nearLamp(s)) continue;
-        const side = R() < 0.5 ? 1 : -1, p = at(s, side * (r.width / 2 + 0.6)); addPoint('trees', p[0], p[1], 0.7 + R() * 0.35);
+        const side = R() < 0.5 ? 1 : -1, p = at(s, side * (r.width / 2 + 0.6)); ruleTree(p[0], p[1], 0.7 + R() * 0.35);
       }
     }
     // planted median: hedge + trees along its centre (emitted once per carriageway pair)
@@ -323,7 +333,7 @@ for (const r of roadList) {
       }
       if (mg >= 2) {
         const rows = mg >= 7 ? [-mg / 4, mg / 4] : [0];
-        rows.forEach((ro, k) => { for (let s = s0 + 3 + R() * 3 + k * 3.2; s < s1 - 2; s += 6 + R() * 2.5) { const p = at(s, off + ro); addPoint('trees', p[0], p[1], 0.95 + R() * 0.45); } });
+        rows.forEach((ro, k) => { for (let s = s0 + 3 + R() * 3 + k * 3.2; s < s1 - 2; s += 6 + R() * 2.5) { const p = at(s, off + ro); ruleTree(p[0], p[1], 0.95 + R() * 0.45); } });
       }
     }
     // kerbside parking on local streets: parked cars or clusters of scooters (機車)
@@ -383,7 +393,7 @@ for (const nd of nodes.values()) {
 for (const nd of nodes.values()) {
   const t = nd.tags || {}; const p = pt(nd.id);
   if (t.highway === 'street_lamp') addPoint('lamps', p[0], p[1], 0);
-  if (t.natural === 'tree') addPoint('trees', p[0], p[1], 1);
+  if (t.natural === 'tree') ruleTree(p[0], p[1], 1);
   if (t.highway === 'bus_stop') addPoint('bs', p[0], p[1], 0);
 }
 
@@ -429,7 +439,7 @@ for (const a of areaPolys) {
   const [mx, Mx, mz, Mz] = [Math.min(...xs), Math.max(...xs), Math.min(...zs), Math.max(...zs)];
   for (let i = 0, tries = 0; i < n && tries < n * 5; tries++) {
     const p = [mx + R() * (Mx - mx), mz + R() * (Mz - mz)];
-    if (pip(p, a.ring)) { addPoint('trees', p[0], p[1], 0.8 + R() * 0.7); i++; }
+    if (pip(p, a.ring)) { ruleTree(p[0], p[1], 0.8 + R() * 0.7); i++; }
   }
 }
 // tree rows
@@ -438,7 +448,7 @@ for (const w of ways.values()) {
   const pts = wayPts(w);
   for (let i = 0; i < pts.length - 1; i++) {
     const [A, B] = [pts[i], pts[i + 1]]; const L = Math.hypot(B[0] - A[0], B[1] - A[1]);
-    for (let s = 0; s < L; s += 8) addPoint('trees', A[0] + ((B[0] - A[0]) * s) / L, A[1] + ((B[1] - A[1]) * s) / L, 0.9);
+    for (let s = 0; s < L; s += 8) ruleTree(A[0] + ((B[0] - A[0]) * s) / L, A[1] + ((B[1] - A[1]) * s) / L, 0.9);
   }
 }
 // rivers (open channels only; culverts skipped)
@@ -450,11 +460,13 @@ for (const w of ways.values()) {
   for (const [cx, cz] of chunksOf(wp, 1))
     for (const piece of clipLine(wp, ...chunkRect(cx, cz))) C(`${cx}_${cz}`).roads.push({ t: 'river', w: width, p: flat(piece), n: t.name || undefined });
 }
+const railLines = [];
 // elevated rail (Taichung MRT Green Line viaduct)
 for (const w of ways.values()) {
   const t = w.tags || {};
   if (!t.railway || !['yes', 'viaduct'].includes(t.bridge) || !['subway', 'light_rail', 'rail'].includes(t.railway)) continue;
   const pts = wayPts(w); if (pts.length < 2) continue;
+  railLines.push(pts);
   for (const [cx, cz] of chunksOf(pts, 1))
     for (const piece of clipLine(pts, ...chunkRect(cx, cz))) C(`${cx}_${cz}`).rail.push({ w: 9.6, p: flat(piece) });
   let acc = 0;
@@ -535,7 +547,7 @@ if (gov) {
     const c = centroid(r);
     if (elevated.some((o) => pip(c, o.ring))) continue; // MRT station deck sits above the road
     const fl = Math.max(1, floors);
-    const b = { id: 3e9 + gid, ring: r, A, kind: structure === 2 || structure === 5 ? 'shed' : 'yes', h: fl * 3.2 + (fl > 1 ? 0.8 : 0.6), mh: 0, name: '', lv: fl, gov: 1 };
+    const b = { id: 3e9 + gid, ring: r, A, kind: structure === 2 || structure === 5 ? 'shed' : 'yes', h: fl * 3.2 + (fl > 1 ? 0.8 : 0.6), mh: 0, name: '', lv: fl, gov: 1, rc: roofColor.get(gid) };
     const o = osmIdx.near(c).find((ob) => pip(c, ob.ring));
     if (o) { if (INHERIT.has(o.kind)) b.kind = o.kind; b.name = o.name; }
     govBlds.push(b);
@@ -551,6 +563,92 @@ if (gov) {
   });
   realBlds = govBlds.concat(keep);
   console.log(`official buildings: ${govBlds.length}, OSM-only kept: ${keep.length}, OSM replaced: ${osmBlds.length - keep.length}`);
+}
+
+// ---------- hand-modelled landmarks (src/world/landmarks.ts) on their real OSM outlines ----------
+// replace: the outline becomes one building with the given height and a custom model;
+// tag: the official footprints inside the outline keep their shape/height and get the landmark's style.
+const LANDMARKS = [
+  { w: 222636759, lm: 'opera', mode: 'replace', h: 32 }, // 臺中國家歌劇院
+  { w: 222413435, lm: 'cityhall', mode: 'replace', h: 46 }, // 臺中市政府臺灣大道市政大樓
+  { w: 222636758, lm: 'council', mode: 'replace', h: 50 }, // 臺中市議會
+  { w: 254001334, lm: 'tent', mode: 'replace', h: 14 }, // 圓滿戶外劇場
+  { w: 148849083, lm: 'shinkong', mode: 'replace', h: 50 }, // 新光三越
+  { w: 224955652, lm: 'topcity', mode: 'replace', h: 50 }, // 大遠百
+  { w: 150999799, lm: 'tiger', mode: 'replace', h: 27 }, // 老虎城
+  { w: 456488572, lm: 'lin', mode: 'replace', h: 78 }, // 林酒店
+  { w: 853807906, lm: 'baohui', mode: 'replace', h: 142 }, // 寶輝秋紅谷 (41F, newer than the official map)
+  { w: 954141801, lm: 'intercon', mode: 'replace', h: 120 }, // 台中勤美洲際酒店 (newer than the official map)
+  { w: 238733789, lm: 'cmp', mode: 'tag' }, // 勤美誠品綠園道 (green wall)
+  { w: 238906708, lm: 'sogo', mode: 'tag' }, // 廣三SOGO
+  { w: 343612907, lm: 'splendor', mode: 'tag' }, // 台中金典酒店
+  { w: 238907080, lm: 'evergreen', mode: 'tag' }, // 長榮桂冠酒店
+  { w: 340942557, lm: 'temple', mode: 'tag' }, // 萬和宮
+  { w: 240137720, lm: 'ntmofa', mode: 'tag' }, // 國立臺灣美術館
+  { w: 240137755, lm: 'dadun', mode: 'tag' }, // 大墩文化中心
+  { w: 219414222, lm: 'nmns', mode: 'tag', maxH: 45 }, // 國立自然科學博物館 (park outline)
+  { w: 219476253, lm: 'greenhouse', mode: 'tag' }, // 科博館熱帶雨林溫室
+  { w: 281241347, lm: 'ikea', mode: 'tag', minH: 6 }, // IKEA
+  { w: 294790917, lm: 'carrefour', mode: 'tag' }, // 家樂福
+  // 捷運綠線 elevated stations
+  ...[445361570, 862766886, 223060696, 431599603, 862750722, 445362327, 862752390, 862754016, 870627030, 862747116, 862747117, 445365484, 445364426, 862755667].map((w) => ({ w, lm: 'mrt', mode: 'tag' })),
+  // 中區 / 北區 (downtown)
+  { w: 223056023, lm: 'oldstation', mode: 'replace', h: 7.2 }, // 臺中驛 (1917 station building)
+  { w: 442234244, lm: 'station', mode: 'tag' }, // 臺中車站 (2016 elevated station)
+  { w: 1240137344, lm: 'prefecture', mode: 'tag' }, // 臺中州廳
+  ...[1240344546, 1240344547, 1240347186, 1240365916, 1240365918, 1240365919, 1240365920, 1240365922, 1240365923, 1240365926].map((w) => ({ w, lm: 'prefectureAnnex', mode: 'tag' })),
+  { w: 569913342, lm: 'cityoffice', mode: 'tag' }, // 臺中市役所
+  { w: 322820685, lm: 'pavilion', mode: 'replace', h: 4 }, // 台中公園 湖心亭
+  { w: 271452260, lm: 'market', mode: 'tag' }, // 第二市場
+  { w: 325214326, lm: 'bank', mode: 'tag' }, // 臺灣銀行 臺中分行
+  { w: 1097358500, lm: 'church', mode: 'tag' }, // 柳原教會
+  ...[1320731712, 1320735258, 1320735259, 1320735260, 1320735261, 1320735262, 1320735263, 1320735264].map((w) => ({ w, lm: 'warehouse', mode: 'tag' })),
+  { w: 753462308, lm: 'dojo', mode: 'tag' }, // 臺中刑務所演武場
+  { w: 1240674784, lm: 'dojo', mode: 'tag' }, // 臺中刑務所典獄官舍
+  { w: 820348064, lm: 'broadcast', mode: 'tag' }, // 臺中放送局
+  ...[223053792, 223053791, 223053794].map((w) => ({ w, lm: 'chungyo', mode: 'tag' })), // 中友百貨 A/B/C
+  { r: 11523334, lm: 'taroko', mode: 'tag' }, // 大魯閣新時代
+  { w: 240137757, lm: 'nlpi', mode: 'tag' }, // 國立公共資訊圖書館
+  { w: 325022102, lm: 'zhongshan', mode: 'tag' }, // 中山堂
+  { w: 485125572, lm: 'greenlib', mode: 'tag' }, // 臺中綠美圖
+];
+{
+  let nRep = 0, nTag = 0, found = 0;
+  const named = new Set();
+  for (const L of LANDMARKS) {
+    let w = L.w ? ways.get(L.w) : rels.get(L.r), pts = null;
+    if (!w) { console.log('  landmark outline not found:', L.w ? `way ${L.w}` : `relation ${L.r}`, L.lm); continue; }
+    if (L.r) { const outer = assembleRings(w.members.filter((m) => m.type === 'way' && m.role === 'outer').map((m) => ways.get(m.ref)).filter(Boolean)); pts = outer.sort((p, q) => Math.abs(area(q)) - Math.abs(area(p)))[0]; }
+    else pts = wayPts(w);
+    const ring = pts && cleanRing(pts); if (!ring) { console.log('  landmark outline unusable:', L.w || L.r, L.lm); continue; }
+    found++;
+    const name = w.tags?.name || '';
+    const [a, b, c, d] = bboxOf(ring);
+    const inside = (o) => { const p = centroid(o.ring); return p[0] >= a && p[0] <= c && p[1] >= b && p[1] <= d && pip(p, ring); };
+    if (L.mode === 'replace') {
+      const before = realBlds.length;
+      realBlds = realBlds.filter((o) => !inside(o));
+      nRep += before - realBlds.length;
+      realBlds.push({ id: L.w, ring, A: area(ring), kind: w.tags.building || 'yes', h: L.h, mh: 0, name, lv: 0, lm: L.lm });
+    } else {
+      const hit = realBlds.filter((o) => inside(o) && (!L.minH || o.h >= L.minH) && (!L.maxH || o.h <= L.maxH) && (L.lm === 'mrt' || !o.lm || o.lm === 'nmns'));
+      if (!hit.length) { // the official map has nothing inside this outline (new or elevated building): use the outline itself
+        const lv = parseFloat(w.tags?.['building:levels']) || 2;
+        realBlds.push({ id: L.w || L.r, ring, A: area(ring), kind: w.tags?.building || 'yes', h: lv * 3.2 + 0.8, mh: 0, name, lv, lm: L.lm }); nRep++; continue;
+      }
+      for (const o of hit) o.lm = L.lm;
+      nTag += hit.length;
+      if (L.lm === 'market') { // 第二市場: the 六角樓 stands at the middle of the block, the other parts are plain market stalls
+        const m = centroid(ring), hub = hit.reduce((p, q) => (Math.hypot(...centroid(q.ring).map((v, k) => v - m[k])) < Math.hypot(...centroid(p.ring).map((v, k) => v - m[k])) ? q : p));
+        for (const o of hit) if (o !== hub) o.lm = 'marketStall';
+      }
+      // the largest part carries the name sign
+      const big = hit.sort((p, q) => q.A - p.A)[0];
+      if (big && name && !named.has(name) && L.lm !== 'nmns') { big.name = name; named.add(name); }
+      if (L.lm === 'nmns' && big) big.name = '國立自然科學博物館';
+    }
+  }
+  console.log(`landmarks: ${found}/${LANDMARKS.length} outlines, ${nRep} footprints replaced, ${nTag} tagged`);
 }
 
 // ---------- occupancy raster (1 m) for inferring missing buildings ----------
@@ -681,18 +779,131 @@ for (const b of allBlds) {
   if (b.name) o.n = b.name;
   if (b.gen) o.g = 1;
   if (b.gov) o.v = 1;
+  if (b.rc !== undefined) o.rc = b.rc;
+  if (b.lm) o.lm = b.lm;
   const signs = b.gen ? [] : poiIdx.around(c).filter((q) => pip(q.p, b.ring) || Math.hypot(q.p[0] - c[0], q.p[1] - c[1]) < Math.sqrt(b.A) / 2 + 6).map((q) => q.name).slice(0, 3);
   if (signs.length) o.s = signs;
   C(k).bld.push(o);
 }
 
+// ---------- real trees from the orthophoto: off the viaduct, trunks pushed out of carriageways ----------
+if (ortho) {
+  const segDist = (p, A, B) => { const dx = B[0] - A[0], dz = B[1] - A[1], l2 = dx * dx + dz * dz || 1, t = Math.max(0, Math.min(1, ((p[0] - A[0]) * dx + (p[1] - A[1]) * dz) / l2)); const q = [A[0] + dx * t, A[1] + dz * t]; return [Math.hypot(p[0] - q[0], p[1] - q[1]), q]; };
+  let moved = 0, dropped = 0, kept = 0;
+  const T = ortho.trees.slice();
+  // surveyed street trees: snap the nearest photo-detected tree to the surveyed trunk, or add the tree if the photo missed it
+  if (survey) {
+    const G = 7, grid = new Map();
+    for (let i = 0; i < T.length; i += 3) { const k = Math.floor(T[i] / G) + ',' + Math.floor(T[i + 1] / G); (grid.get(k) || grid.set(k, []).get(k)).push(i); }
+    const claimed = new Set(); let snapped = 0, added = 0;
+    for (const s of survey) {
+      let best = -1, bd = 6.5;
+      const gx = Math.floor(s.x / G), gz = Math.floor(s.z / G);
+      for (let u = -1; u <= 1; u++) for (let v = -1; v <= 1; v++) for (const i of grid.get(gx + u + ',' + (gz + v)) || []) { const d = Math.hypot(T[i] - s.x, T[i + 1] - s.z); if (d < bd && !claimed.has(i)) { bd = d; best = i; } }
+      if (best >= 0) { claimed.add(best); T[best] = s.x; T[best + 1] = s.z; snapped++; } else { T.push(s.x, s.z, 1); added++; }
+      surveyAt.set(r1(s.x) + ',' + r1(s.z), s);
+    }
+    console.log(`surveyed street trees: ${survey.length} (${snapped} matched a photo-detected crown, ${added} added)`);
+  }
+  for (let i = 0; i < T.length; i += 3) {
+    let p = [T[i], T[i + 1]];
+    if (railLines.some((l) => { for (let k = 0; k < l.length - 1; k++) if (segDist(p, l[k], l[k + 1])[0] < 5.8) return true; return false; })) { dropped++; continue; }
+    for (let it = 0; it < 3; it++) { // canopy over the road: move the trunk to just beyond the kerb
+      let worst = null;
+      for (const [A, B, hw] of segGrid.get(Math.floor(p[0] / GS) + ',' + Math.floor(p[1] / GS)) || []) { const [d, q] = segDist(p, A, B); if (d < hw + 0.6 && (!worst || hw + 0.6 - d > worst.pen)) worst = { pen: hw + 0.6 - d, d, q, hw }; }
+      if (!worst) break;
+      if (worst.hw > 9 && worst.d < worst.hw - 4) { p = null; break; } // deep inside a wide carriageway: not a trunk
+      const ux = worst.d > 0.01 ? (p[0] - worst.q[0]) / worst.d : 1, uz = worst.d > 0.01 ? (p[1] - worst.q[1]) / worst.d : 0;
+      p = [worst.q[0] + ux * (worst.hw + 0.9), worst.q[1] + uz * (worst.hw + 0.9)]; moved++;
+    }
+    if (!p) { dropped++; continue; }
+    const sv = surveyAt.get(r1(T[i]) + ',' + r1(T[i + 1]));
+    if (sv && (p[0] !== T[i] || p[1] !== T[i + 1])) surveyAt.set(r1(p[0]) + ',' + r1(p[1]), sv);
+    addPoint('trees', p[0], p[1], T[i + 2]); kept++;
+  }
+  console.log(`orthophoto trees: ${kept} (moved off roads ${moved}, dropped ${dropped}); roof colours ${roofColor.size}`);
+}
+
+// ---------- keep median planting clear of MRT piers ----------
+{
+  const piers = new Map(), cell = (x, z) => `${Math.floor(x / 8)},${Math.floor(z / 8)}`;
+  for (const c of chunks.values()) for (let i = 0; i < (c.pil?.length || 0); i += 3) { const k = cell(c.pil[i], c.pil[i + 1]); (piers.get(k) || piers.set(k, []).get(k)).push([c.pil[i], c.pil[i + 1]]); }
+  const nearPier = (x, z, r) => { const cx = Math.floor(x / 8), cz = Math.floor(z / 8); for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (const p of piers.get(`${cx + i},${cz + j}`) || []) if (Math.hypot(p[0] - x, p[1] - z) < r) return true; return false; };
+  const strip = (arr, stride, r) => { if (!arr) return arr; const o = []; for (let i = 0; i < arr.length; i += stride) if (!nearPier(arr[i], arr[i + 1], r)) o.push(...arr.slice(i, i + stride)); return o; };
+  for (const c of chunks.values()) { c.trees = strip(c.trees, 3, 3.2); c.bu = strip(c.bu, 3, 1.8); }
+}
+
+
+// ---------- tree species: surveyed trees keep their real species/size; others get one species per road or a park mix ----------
+{
+  // model kinds (src/world/props.ts): 0 broad 1 upright 2 tiered-dark 3 tiered-light 4 palm 5 swamp-cypress 6 small-flowering 7 banyan 8 臺灣欒樹
+  const KIND = {
+    黑板樹: 2, 小葉欖仁樹: 3, 欖仁: 3, 臺灣欒樹: 8, 榕樹: 7, 垂榕: 7, 雀榕: 7, 菩提樹: 7, 稜果榕: 7,
+    大王椰子: 4, 羅比親王海棗: 4, 蒲葵: 4, 黃椰子: 4, 落羽松: 5, 小葉南洋杉: 5, 肯氏南洋杉: 5, 臺灣肖楠: 5,
+    光蠟樹: 1, 桃花心木: 1, 大葉桃花心木: 1, 印度紫檀: 1, 大葉桉: 1, 檸檬桉: 1, 白千層: 1, 木棉: 1, 美人樹: 1, 杜英: 1,
+    櫻花: 6, 羊蹄甲: 6, 艷紫荊: 6, 洋紫荊: 6, 大花紫薇: 6, 梅花: 6, 桃: 6, 緬梔: 6, 風鈴木: 6, 黃金風鈴木: 6, 水黃皮: 6, 阿勃勒: 6, 鐵刀木: 6, 藍花楹: 6, 青楓: 6, 馬拉巴栗: 6,
+  };
+  const kindOf = (sp) => KIND[sp] ?? 0;
+  // per-road species mix from the survey (路段名稱 → kinds), and the overall street mix
+  const roadKinds = new Map(), streetMix = [];
+  for (const sv of survey || []) { const k = kindOf(sv.sp); streetMix.push(k); if (sv.road) (roadKinds.get(sv.road) || roadKinds.set(sv.road, []).get(sv.road)).push(k); }
+  if (!streetMix.length) streetMix.push(0, 2, 3, 8, 6, 7);
+  const hashStr = (t) => { let h = 2166136261; for (const ch of t) h = Math.imul(h ^ ch.codePointAt(0), 16777619); return h >>> 0; };
+  const roadKind = new Map(); // dominant kind per OSM road name
+  const pick = (name) => {
+    if (roadKind.has(name)) return roadKind.get(name);
+    const base = name.replace(/[一二三四五六七八九十]+段$/, '');
+    const own = roadKinds.get(name) || [...roadKinds.entries()].filter(([n]) => n.startsWith(base)).flatMap(([, v]) => v);
+    let k;
+    if (own.length) { const c = new Map(); for (const x of own) c.set(x, (c.get(x) || 0) + 1); k = [...c].sort((p, q) => q[1] - p[1])[0][0]; }
+    else k = streetMix[hashStr(base) % streetMix.length];
+    roadKind.set(name, k); return k;
+  };
+  const PARK = [0, 0, 0, 0, 0, 0, 0, 7, 7, 7, 7, 2, 2, 2, 8, 8, 8, 6, 6, 6, 1, 1, 1, 4]; // 落羽松 only where surveyed
+  const NG = 40, named = new Map();
+  for (const r of roadList) {
+    if (!r.drive || !r.name) continue;
+    for (let i = 0; i < r.pts.length - 1; i++) {
+      const A = r.pts[i], B = r.pts[i + 1];
+      for (let x = Math.floor(Math.min(A[0], B[0]) / NG) - 1; x <= Math.floor(Math.max(A[0], B[0]) / NG) + 1; x++)
+        for (let z = Math.floor(Math.min(A[1], B[1]) / NG) - 1; z <= Math.floor(Math.max(A[1], B[1]) / NG) + 1; z++) (named.get(x + ',' + z) || named.set(x + ',' + z, []).get(x + ',' + z)).push([A, B, r.width / 2 + (r.sw || 0) + 4.5, r.name]);
+    }
+  }
+  const streetOf = (x, z) => {
+    let best = null, bd = Infinity;
+    for (const [A, B, reach, name] of named.get(Math.floor(x / NG) + ',' + Math.floor(z / NG)) || []) {
+      const dx = B[0] - A[0], dz = B[1] - A[1], l2 = dx * dx + dz * dz || 1, t = Math.max(0, Math.min(1, ((x - A[0]) * dx + (z - A[1]) * dz) / l2));
+      const d = Math.hypot(x - A[0] - dx * t, z - A[1] - dz * t);
+      if (d < reach && d < bd) { bd = d; best = name; }
+    }
+    return best;
+  };
+  const kinds = new Array(9).fill(0); let real = 0;
+  for (const c of chunks.values()) {
+    if (!c.trees?.length) continue;
+    c.tk = [];
+    for (let i = 0; i < c.trees.length; i += 3) {
+      const x = c.trees[i], z = c.trees[i + 1], sv = surveyAt.get(x + ',' + z);
+      let k;
+      if (sv) { k = kindOf(sv.sp); real++; if (sv.h > 0) c.trees[i + 2] = r2(Math.max(0.45, Math.min(1.5, sv.h / 9.5))); }
+      else {
+        const name = streetOf(x, z), R = rng((Math.round(x * 10) * 73856093) ^ (Math.round(z * 10) * 19349663));
+        k = name ? (R() < 0.85 ? pick(name) : streetMix[Math.floor(R() * streetMix.length)]) : PARK[Math.floor(R() * PARK.length)];
+      }
+      c.tk.push(k); kinds[k]++;
+    }
+  }
+  console.log(`tree species: ${real} surveyed, kinds ${kinds.join('/')} (broad/upright/黑板樹/小葉欖仁/palm/落羽松/flowering/榕樹/欒樹)`);
+}
+
 // ---------- spawn + cars ----------
 const shizheng = roadList.filter((r) => r.name === '市政路');
+const [sx0, sz0] = project(24.1575, 120.6445); // spawn near 台中七期 (the original map centre), not the region centre
 let best = null;
 for (const r of shizheng) for (let i = 0; i < r.pts.length - 1; i++) {
   const [A, B] = [r.pts[i], r.pts[i + 1]]; const L = Math.hypot(B[0] - A[0], B[1] - A[1]);
   if (L < 30) continue;
-  const m = [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2]; const d = Math.hypot(m[0], m[1]);
+  const m = [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2]; const d = Math.hypot(m[0] - sx0, m[1] - sz0);
   if (!best || d < best.d) best = { d, A, B, L, r };
 }
 if (!best) throw new Error('市政路 not found in region');
@@ -710,15 +921,6 @@ for (const t of [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6, 8, -8, 10, -10]) {
 }
 const spawn = { x: r1(mid[0] + dx * so + nx * edge), z: r1(mid[1] + dz * so + nz * edge), heading: r2(Math.atan2(-nx, -nz)) };
 const cars = [-9, 3, 15].map((s, i) => ({ x: r1(mid[0] + dx * s - nx * (best.r.width / 2 - 2.2)), z: r1(mid[1] + dz * s - nz * (best.r.width / 2 - 2.2)), heading: r2(Math.atan2(-dx, -dz)), color: i }));
-
-// ---------- keep median planting clear of MRT piers ----------
-{
-  const piers = new Map(), cell = (x, z) => `${Math.floor(x / 8)},${Math.floor(z / 8)}`;
-  for (const c of chunks.values()) for (let i = 0; i < (c.pil?.length || 0); i += 3) { const k = cell(c.pil[i], c.pil[i + 1]); (piers.get(k) || piers.set(k, []).get(k)).push([c.pil[i], c.pil[i + 1]]); }
-  const nearPier = (x, z, r) => { const cx = Math.floor(x / 8), cz = Math.floor(z / 8); for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (const p of piers.get(`${cx + i},${cz + j}`) || []) if (Math.hypot(p[0] - x, p[1] - z) < r) return true; return false; };
-  const strip = (arr, stride, r) => { if (!arr) return arr; const o = []; for (let i = 0; i < arr.length; i += stride) if (!nearPier(arr[i], arr[i + 1], r)) o.push(...arr.slice(i, i + stride)); return o; };
-  for (const c of chunks.values()) { c.trees = strip(c.trees, 3, 3.2); c.bu = strip(c.bu, 3, 1.8); }
-}
 
 // ---------- write ----------
 rmSync(OUT, { recursive: true, force: true });
@@ -741,7 +943,9 @@ const manifest = {
   attribution: '地圖資料 © OpenStreetMap contributors，依 ODbL 授權 (openstreetmap.org/copyright)。'
     + (gov ? `建物輪廓與樓層：${gov.source.publisher}「${gov.source.name}」，依${gov.source.license}。` : '')
     + '建築外觀細節為程序化生成，非精確實景。',
-  sources: gov ? [{ name: gov.source.name, publisher: gov.source.publisher, url: gov.source.dataset, license: gov.source.license }] : [],
+  sources: [...(gov ? [{ name: gov.source.name, publisher: gov.source.publisher, url: gov.source.dataset, license: gov.source.license }] : []),
+    ...(ortho ? [{ name: ortho.source.name + '（屋頂顏色、樹木位置取樣）', publisher: ortho.source.publisher, url: ortho.source.url, license: ortho.source.license }] : []),
+    ...(treeSrc ? [{ name: treeSrc.source.name + '（行道樹樹種、樹高）', publisher: treeSrc.source.publisher, url: treeSrc.source.dataset, license: treeSrc.source.license }] : [])],
 };
 writeFileSync(`${OUT}/manifest.json`, JSON.stringify(manifest, null, 1));
 console.log(stats, 'chunks', list.length, 'spawn', spawn);
