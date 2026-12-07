@@ -4,34 +4,46 @@ import { propGeos } from './props';
 import type { ChunkManager } from './chunkManager';
 import type { NetEdge } from './types';
 import { RAPIER, type Physics } from '../physics';
+import { signalClock, signalState, greenLeft } from './signals';
 
 /**
  * Ambient traffic and pedestrians on the real road graph (ChunkData.nt, built by scripts/build-map.mjs).
- * Agents only exist around the player: cars and scooters keep to the right-hand lanes, follow the vehicle ahead,
- * stop for the player, pedestrians and red lights (at OSM-signalled junctions), and turn with smooth curves;
- * pedestrians walk the sidewalks. Rendered with a few InstancedMeshes; the nearest agents get kinematic colliders.
+ *
+ * Vehicles keep to the right-hand lanes, follow the vehicle ahead, stop at red lights (the same clock drives the lamps)
+ * and only enter a junction when their path through it is clear: at unsignalled junctions the bigger road has priority,
+ * at a green light left turns wait for oncoming traffic. Now and then a reckless driver speeds, weaves and runs red
+ * lights; a police car then follows its route with flashing lights, pulls it over and an officer walks up to it.
+ * Pedestrians walk the sidewalks, turn corners without crossing, cross at junctions only on the walk phase (or when no
+ * car is coming), step aside for each other and sometimes pause. A car hitting a pedestrian breaks them into physics
+ * pieces. Agents exist only around the player; the nearest get kinematic colliders.
  */
 
 const F_CAR = 1, F_PED = 2, F_ONEWAY = 4, F_MEDIAN = 8, F_PARKING = 16;
 const enum Kind { Car = 0, Scooter = 1, Ped = 2 }
+/** Collision groups: traffic bodies (camera / wheel rays skip them); pedestrians only block the player on foot. */
+export const GROUP_TRAFFIC = 0x0002ffff, GROUP_PED = 0x00040008;
 
 interface Edge {
   i: number; a: number; b: number; p: number[]; cum: number[]; L: number;
   w: number; s: number; k: number; f: number; g: number; ra: number; rb: number;
 }
-interface Conn { p0: number[]; c: number[]; p1: number[]; len: number; t: number; next: Edge; dir: 1 | -1; s: number }
+interface Curve { p0: number[]; c: number[]; p1: number[]; len: number; pts: number[] }
+interface Plan { e: Edge; dir: 1 | -1; s0: number; off1: number; side: 1 | -1; node: number; curve: Curve; turn: number; cross: boolean; fromE: Edge; fromDir: 1 | -1 }
+interface Script { pts: number[][]; i: number; hold: number; holdAt: number }
 interface Agent {
   kind: Kind; e: Edge; dir: 1 | -1; s: number; seg: number; lane: number; side: 1 | -1;
-  v: number; vmax: number; off: number; conn: Conn | null;
+  v: number; vmax: number; off: number; nudge: number; nudgeT: number;
+  plan: Plan | null; conn: (Plan & { t: number }) | null; toLine: number;
   x: number; z: number; tx: number; tz: number; yaw: number;
-  color: number; color2: number; scale: number; phase: number; wait: number; id: number;
-  nudge: number; // extra offset to the left while passing something parked in the lane
-  sig: boolean; // waiting for a red light (directly or queued behind someone who is)
-  ghost: number; // seconds left ignoring other vehicles (breaks junction gridlock)
+  color: number; color2: number; scale: number; phase: number; wait: number; id: number; sig: boolean; ghost: number;
+  // vehicles
+  reckless: boolean; police: boolean; chase: Agent | null; route: { e: Edge; dir: 1 | -1 }[]; trail: { e: Edge; dir: 1 | -1 }[];
+  pulled: number; weaveT: number; badT: number; lights: boolean; committed: boolean;
+  // pedestrians
+  idle: number; idleAt: number; panic: number; crossWait: number; script: Script | null; officer: boolean;
 }
 
 const SPEED = [7, 7, 8, 11, 12, 14, 16]; // m/s by road rank (residential … trunk)
-const CYCLE = 60, GREEN = 27, AMBER = 3; // signal timing (s): group 0 green first, then group 1
 const CAR_HALF = 2.2, SC_HALF = 0.95;
 
 const SHIRTS = ['#f2f2f2', '#2b2d31', '#1f3a5f', '#8d939a', '#b8312f', '#d9c9a8', '#8fb3d9', '#e7a3b5', '#4f7a52', '#f0d264', '#ffffff', '#3d4a6b'].map((c) => new THREE.Color(c));
@@ -39,30 +51,32 @@ const PANTS = ['#2f3d55', '#1d1f22', '#bfa982', '#5b5f66', '#3a4f70', '#e8e4da']
 const HELMETS = ['#f4f4f4', '#d6332f', '#2659a8', '#f2c230', '#1e1e1e', '#e88fb0', '#7fb3d5'].map((c) => new THREE.Color(c));
 const CARS = ['#f2f2f2', '#f2f2f2', '#f2f2f2', '#c9ccd0', '#9aa0a6', '#3a3d42', '#1f2124', '#e9e6df', '#7d2a2a', '#26466d', '#f2c230'].map((c) => new THREE.Color(c)); // #f2c230 = taxi
 const SCOOTERS = ['#e8e8e8', '#c43b3b', '#3a6fb7', '#2b2b2b', '#e6c229', '#9fb7a6', '#d7d2c8'].map((c) => new THREE.Color(c));
+const WHITE = new THREE.Color('#ffffff'), OFFICER = new THREE.Color('#22345e'), OFFICER_PANTS = new THREE.Color('#1b1d22'), SKIN = new THREE.Color('#e2b892');
+const RED_ON = new THREE.Color('#ff2020'), BLUE_ON = new THREE.Color('#2a5bff'), LIGHT_OFF = new THREE.Color('#3a3a3a');
 
 function geos() {
-  const white = col('#ffffff'), skin = col('#e2b892'), hair = col('#1d1a18'), pants = col('#2b3140'), shoe = col('#262626');
-  // pedestrian: torso + arms (tinted shirt), head (fixed), one leg pivoted at the hip (tinted pants, 2 instances per person)
-  const pedShirt = new GeoBuilder();
-  pedShirt.box(0, 1.17, 0, 0.21, 0.3, 0.12, 0, white);
-  pedShirt.box(-0.28, 1.2, 0, 0.06, 0.27, 0.07, 0, white); pedShirt.box(0.28, 1.2, 0, 0.06, 0.27, 0.07, 0, white);
-  const pedHead = new GeoBuilder();
-  pedHead.box(0, 1.62, 0, 0.12, 0.14, 0.12, 0, skin); pedHead.box(0, 1.77, -0.01, 0.13, 0.05, 0.13, 0, hair);
-  pedHead.box(-0.28, 0.9, 0, 0.05, 0.05, 0.05, 0, skin); pedHead.box(0.28, 0.9, 0, 0.05, 0.05, 0.05, 0, skin); // hands
-  const leg = new GeoBuilder();
-  leg.box(0, -0.42, 0, 0.085, 0.42, 0.1, 0, white); leg.box(0, -0.84, 0.04, 0.085, 0.04, 0.14, 0, shoe.clone().multiplyScalar(1 / 0.6));
+  const white = col('#ffffff'), skin = col('#e2b892'), hair = col('#1d1a18'), pants = col('#2b3140'), shoe = col('#262626'), blue = col('#1f4fb8');
+  // pedestrian: torso (tinted shirt), head (fixed), one arm pivoted at the shoulder and one leg at the hip (2 instances each)
+  const pedShirt = new GeoBuilder(); pedShirt.box(0, 1.17, 0, 0.21, 0.3, 0.12, 0, white);
+  const pedHead = new GeoBuilder(); pedHead.box(0, 1.62, 0, 0.12, 0.14, 0.12, 0, skin); pedHead.box(0, 1.77, -0.01, 0.13, 0.05, 0.13, 0, hair);
+  const arm = new GeoBuilder(); arm.box(0, -0.25, 0, 0.06, 0.25, 0.07, 0, white); arm.box(0, -0.54, 0, 0.05, 0.05, 0.05, 0, skin.clone().multiplyScalar(1));
+  const leg = new GeoBuilder(); leg.box(0, -0.42, 0, 0.085, 0.42, 0.1, 0, white); leg.box(0, -0.84, 0.04, 0.085, 0.04, 0.14, 0, shoe);
   // scooter rider, sitting (+z forward): shirt (tinted), helmet (tinted), face/hands/legs (fixed)
   const rShirt = new GeoBuilder();
   rShirt.box(0, 1.32, -0.22, 0.2, 0.28, 0.12, 0, white);
   rShirt.box(-0.2, 1.3, 0.16, 0.055, 0.055, 0.32, 0, white); rShirt.box(0.2, 1.3, 0.16, 0.055, 0.055, 0.32, 0, white);
-  const rHelmet = new GeoBuilder();
-  rHelmet.box(0, 1.85, -0.2, 0.15, 0.12, 0.16, 0, white);
+  const rHelmet = new GeoBuilder(); rHelmet.box(0, 1.85, -0.2, 0.15, 0.12, 0.16, 0, white);
   const rFixed = new GeoBuilder();
   rFixed.box(0, 1.72, -0.16, 0.11, 0.1, 0.11, 0, skin);
   rFixed.box(-0.12, 1.02, -0.02, 0.08, 0.08, 0.24, 0, pants); rFixed.box(0.12, 1.02, -0.02, 0.08, 0.08, 0.24, 0, pants);
   rFixed.box(-0.12, 0.78, 0.2, 0.07, 0.22, 0.07, 0, pants); rFixed.box(0.12, 0.78, 0.2, 0.07, 0.22, 0.07, 0, pants);
   rFixed.box(-0.2, 1.3, 0.5, 0.05, 0.05, 0.05, 0, skin); rFixed.box(0.2, 1.3, 0.5, 0.05, 0.05, 0.05, 0, skin);
-  return { pedShirt: pedShirt.build(), pedHead: pedHead.build(), leg: leg.build(), rShirt: rShirt.build(), rHelmet: rHelmet.build(), rFixed: rFixed.build() };
+  // police car extras: blue side stripes + roof light bar (red left, blue right)
+  const stripe = new GeoBuilder(); stripe.box(0.89, 0.66, 0, 0.012, 0.09, 1.9, 0, blue); stripe.box(-0.89, 0.66, 0, 0.012, 0.09, 1.9, 0, blue);
+  stripe.box(0, 1.6, -0.2, 0.62, 0.05, 0.14, 0, col('#2a2a2a'));
+  const lbRed = new GeoBuilder(); lbRed.box(-0.3, 1.7, -0.2, 0.28, 0.07, 0.12, 0, white);
+  const lbBlue = new GeoBuilder(); lbBlue.box(0.3, 1.7, -0.2, 0.28, 0.07, 0.12, 0, white);
+  return { pedShirt: pedShirt.build(), pedHead: pedHead.build(), arm: arm.build(), leg: leg.build(), rShirt: rShirt.build(), rHelmet: rHelmet.build(), rFixed: rFixed.build(), stripe: stripe.build(), lbRed: lbRed.build(), lbBlue: lbBlue.build() };
 }
 
 function makeEdge(n: NetEdge): Edge {
@@ -70,52 +84,88 @@ function makeEdge(n: NetEdge): Edge {
   for (let i = 2; i < n.p.length; i += 2) cum.push(L += Math.hypot(n.p[i] - n.p[i - 2], n.p[i + 1] - n.p[i - 1]));
   return { i: n.i, a: n.a, b: n.b, p: n.p, cum, L: Math.max(L, 0.01), w: n.w, s: n.s, k: n.k, f: n.f, g: n.g ?? 0, ra: n.ra ?? 0, rb: n.rb ?? 0 };
 }
+const endXZ = (e: Edge, dir: 1 | -1) => (dir > 0 ? [e.p[e.p.length - 2], e.p[e.p.length - 1]] : [e.p[0], e.p[1]]);
+function curve(p0: number[], t0: number[], p1: number[], t1: number[], straight = false): Curve {
+  // control point where the two lanes meet (falls back to the midpoint for straight-through, U-turns and crossings)
+  const mx = (p0[0] + p1[0]) / 2, mz = (p0[1] + p1[1]) / 2; let cx = mx, cz = mz;
+  const den = t0[0] * t1[1] - t0[1] * t1[0];
+  if (!straight && Math.abs(den) > 0.25) {
+    const t = ((p1[0] - p0[0]) * t1[1] - (p1[1] - p0[1]) * t1[0]) / den, qx = p0[0] + t0[0] * t, qz = p0[1] + t0[1] * t;
+    if (t > 0 && Math.hypot(qx - mx, qz - mz) < 30) { cx = qx; cz = qz; }
+  }
+  const pts: number[] = [];
+  for (let i = 0; i <= 12; i++) { const t = i / 12, u = 1 - t; pts.push(u * u * p0[0] + 2 * u * t * cx + t * t * p1[0], u * u * p0[1] + 2 * u * t * cz + t * t * p1[1]); }
+  let len = 0; for (let i = 2; i < pts.length; i += 2) len += Math.hypot(pts[i] - pts[i - 2], pts[i + 1] - pts[i - 1]);
+  return { p0: [p0[0], p0[1]], c: [cx, cz], p1: [p1[0], p1[1]], len: Math.max(0.01, len), pts };
+}
+function conflict(a: Curve, b: Curve, d = 2.1, bFrom = 0) {
+  const j0 = Math.max(0, Math.floor((bFrom / b.len) * 12) - 1) * 2;
+  for (let i = 0; i < a.pts.length; i += 2) for (let j = j0; j < b.pts.length; j += 2) if (Math.abs(a.pts[i] - b.pts[j]) < d && Math.abs(a.pts[i + 1] - b.pts[j + 1]) < d && Math.hypot(a.pts[i] - b.pts[j], a.pts[i + 1] - b.pts[j + 1]) < d) return true;
+  return false;
+}
 
-const hash = (n: number) => ((n * 2654435761) >>> 0) / 4294967296;
+interface Debris { body: RAPIER.RigidBody; mesh: THREE.Mesh; t: number }
+export interface Hitter { x: number; z: number; tx: number; tz: number; vx: number; vz: number; hl: number; hw: number }
 
 export class Traffic {
   agents: Agent[] = [];
+  /** player + player vehicles: traffic stops for them (set by main every frame) */
+  obstacles: { x: number; z: number; r: number }[] = [];
+  /** moving player vehicles that can hit pedestrians (set by main every frame) */
+  hitters: Hitter[] = [];
+  stats = { shattered: 0, chases: 0, caught: 0, redRuns: 0 };
+  /** latest notable event for the HUD */
+  message = ''; messageT = 0;
   private edges = new Map<number, Edge>();
   private nodeEdges = new Map<number, Edge[]>();
   private byChunk = new Map<string, Edge[]>();
   private seen = new Set<string>();
   private group = new THREE.Group();
-  private meshes: Record<'car' | 'scooter' | 'rShirt' | 'rHelmet' | 'rFixed' | 'pedShirt' | 'pedHead' | 'leg', THREE.InstancedMesh>;
-  private time = 0; private scanT = 0; private nextId = 1; private age = 0;
+  private meshes: Record<'car' | 'scooter' | 'rShirt' | 'rHelmet' | 'rFixed' | 'pedShirt' | 'pedHead' | 'arm' | 'leg' | 'stripe' | 'lbRed' | 'lbBlue', THREE.InstancedMesh>;
+  private age = 0; private scanT = 0; private nextId = 1; private recklessT = 40 + Math.random() * 40;
   private o = new THREE.Object3D();
   private target: Record<Kind, number>;
   private pools: { body: RAPIER.RigidBody; col: RAPIER.Collider; agent: Agent | null; kind: Kind }[] = [];
-  obstacles: { x: number; z: number; r: number }[] = []; // player, player vehicles (set by main every frame)
+  private inJunction = new Map<number, Agent[]>();
+  private approaching = new Map<number, Agent[]>();
+  private debris: Debris[] = [];
+  private boxGeos = new Map<string, THREE.BoxGeometry>();
+  private boxMats = new Map<string, THREE.MeshLambertMaterial>();
+  private focus = { x: 0, z: 0 };
 
-  constructor(scene: THREE.Scene, private chunks: Pick<ChunkManager, 'chunks' | 'chunkSize' | 'halfSize'>, physics: Physics, opts: { cars: number; scooters: number; peds: number }) {
+  constructor(scene: THREE.Scene, private chunks: Pick<ChunkManager, 'chunks' | 'chunkSize' | 'halfSize'>, private physics: Physics, opts: { cars: number; scooters: number; peds: number }) {
     this.target = { [Kind.Car]: opts.cars, [Kind.Scooter]: opts.scooters, [Kind.Ped]: opts.peds } as Record<Kind, number>;
-    const g = geos(), pg = propGeos(), mat = new THREE.MeshLambertMaterial({ vertexColors: true }); // same setup as the prop material
-    const mk = (geo: THREE.BufferGeometry, n: number, shadow = true) => {
-      const m = new THREE.InstancedMesh(geo, mat, Math.max(1, n));
+    const g = geos(), pg = propGeos(), mat = new THREE.MeshLambertMaterial({ vertexColors: true }), glow = new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false });
+    const nP = opts.peds + 4, nC = opts.cars + 2;
+    const mk = (geo: THREE.BufferGeometry, n: number, m0: THREE.Material = mat, shadow = true) => {
+      const m = new THREE.InstancedMesh(geo, m0, Math.max(1, n));
       m.count = 0; m.frustumCulled = false; m.castShadow = shadow; m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-      m.setColorAt(0, new THREE.Color(1, 1, 1)); this.group.add(m); return m;
+      m.setColorAt(0, WHITE); this.group.add(m); return m;
     };
     this.meshes = {
-      car: mk(pg.car, opts.cars), scooter: mk(pg.scooter, opts.scooters), rShirt: mk(g.rShirt, opts.scooters), rHelmet: mk(g.rHelmet, opts.scooters), rFixed: mk(g.rFixed, opts.scooters),
-      pedShirt: mk(g.pedShirt, opts.peds), pedHead: mk(g.pedHead, opts.peds), leg: mk(g.leg, opts.peds * 2),
+      car: mk(pg.car, nC), scooter: mk(pg.scooter, opts.scooters), rShirt: mk(g.rShirt, opts.scooters), rHelmet: mk(g.rHelmet, opts.scooters), rFixed: mk(g.rFixed, opts.scooters),
+      pedShirt: mk(g.pedShirt, nP), pedHead: mk(g.pedHead, nP), arm: mk(g.arm, nP * 2), leg: mk(g.leg, nP * 2),
+      stripe: mk(g.stripe, 2, mat, false), lbRed: mk(g.lbRed, 2, glow, false), lbBlue: mk(g.lbBlue, 2, glow, false),
     };
     this.group.name = 'traffic';
     scene.add(this.group);
-    // kinematic colliders for the agents closest to the player (cars push back on the player's car, people block the player)
-    const w = physics.world, GROUPS = 0x0002ffff; // own membership bit so the camera ray can ignore them
-    const add = (kind: Kind, n: number, desc: () => RAPIER.ColliderDesc) => {
+    // kinematic colliders for the agents closest to the player: cars and scooters push back on the player's car,
+    // pedestrians only block the player on foot (a car drives into them and they break apart instead)
+    const w = physics.world;
+    const add = (kind: Kind, n: number, groups: number, desc: () => RAPIER.ColliderDesc) => {
       for (let i = 0; i < n; i++) {
         const body = w.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(0, -50 - i, 0));
-        const c = w.createCollider(desc().setCollisionGroups(GROUPS), body); c.setEnabled(false);
+        const c = w.createCollider(desc().setCollisionGroups(groups), body); c.setEnabled(false);
         this.pools.push({ body, col: c, agent: null, kind });
       }
     };
-    add(Kind.Car, 10, () => RAPIER.ColliderDesc.cuboid(0.88, 0.7, 2.15).setTranslation(0, 0.75, 0));
-    add(Kind.Scooter, 8, () => RAPIER.ColliderDesc.cuboid(0.35, 0.65, 0.9).setTranslation(0, 0.7, 0));
-    add(Kind.Ped, 12, () => RAPIER.ColliderDesc.capsule(0.5, 0.28).setTranslation(0, 0.85, 0));
+    add(Kind.Car, 10, GROUP_TRAFFIC, () => RAPIER.ColliderDesc.cuboid(0.88, 0.7, 2.15).setTranslation(0, 0.75, 0));
+    add(Kind.Scooter, 8, GROUP_TRAFFIC, () => RAPIER.ColliderDesc.cuboid(0.35, 0.65, 0.9).setTranslation(0, 0.7, 0));
+    add(Kind.Ped, 12, GROUP_PED, () => RAPIER.ColliderDesc.capsule(0.5, 0.28).setTranslation(0, 0.85, 0));
   }
 
   get counts() { const c = [0, 0, 0]; for (const a of this.agents) c[a.kind]++; return c; }
+  private say(msg: string, x: number, z: number) { if (Math.hypot(x - this.focus.x, z - this.focus.z) < 320) { this.message = msg; this.messageT = 6; } }
 
   // ---------------- network ----------------
   private scan() {
@@ -148,13 +198,14 @@ export class Traffic {
     out[0] = ax + (bx - ax) * t - tz * off; out[1] = az + (bz - az) * t + tx * off; out[2] = tx; out[3] = tz;
     return out;
   }
+  private poseAt(e: Edge, dir: 1 | -1, s: number, off: number) { const tmp = { seg: dir > 0 ? 0 : e.cum.length - 2 } as Agent; return this.pose(tmp, e, dir, s, off, [0, 0, 0, 0]); }
 
-  private laneOff(e: Edge, a: Agent, dir: 1 | -1) {
+  private laneOff(e: Edge, a: Agent, dir: 1 | -1, side = a.side) {
     if (a.kind === Kind.Ped) {
-      let side = a.side;
       if (e.f & F_MEDIAN && side === (dir > 0 ? -1 : 1)) side = -side as 1 | -1; // no sidewalk next to a planted median
       return e.s > 0 ? side * (e.w / 2 + Math.max(0.55, e.s * 0.55)) : side * Math.min(0.7, e.w * 0.25);
     }
+    if (a.pulled > 0) return (e.f & F_ONEWAY ? e.w / 2 : Math.max(1.3, e.w / 2 - (e.f & F_PARKING ? 2 : 0.3))) - 1.1; // pulled over at the kerb
     if (e.f & F_ONEWAY) {
       if (a.kind === Kind.Scooter) return e.w / 2 - 0.75;
       const n = Math.max(1, Math.round(e.w / 3.3)), k = Math.min(n - 1, Math.floor(a.lane * n));
@@ -165,6 +216,12 @@ export class Traffic {
     const n = Math.max(1, Math.round(usable / 3.2)), k = Math.min(n - 1, Math.floor(a.lane * n));
     return ((k + 0.5) * usable) / n;
   }
+  private laneFree(a: Agent, lane: number) {
+    const off = this.laneOff(a.e, { ...a, lane }, a.dir);
+    if (Math.abs(off - a.off) < 0.5) return false;
+    return !this.agents.some((b) => b !== a && b.kind !== Kind.Ped && !b.conn && b.e === a.e && b.dir === a.dir && Math.abs(b.s - a.s) < 9 && Math.abs(b.off - off) < 1.8);
+  }
+  private multiLane(a: Agent) { return a.kind === Kind.Car && (a.e.f & F_ONEWAY ? a.e.w > 6 : a.e.w / 2 - (a.e.f & F_PARKING ? 2 : 0.3) > 4.6); }
 
   private trims(e: Edge, a: Agent, dir: 1 | -1) {
     const f = a.kind === Kind.Ped ? 0.45 : 1, pad = a.kind === Kind.Ped ? 0 : 1.5;
@@ -180,40 +237,128 @@ export class Traffic {
     return (e.f & F_CAR) !== 0 && (!(e.f & F_ONEWAY) || e.a === node) && e.w >= (a.kind === Kind.Car ? 5 : 3.5);
   }
 
-  private chooseNext(a: Agent): { e: Edge; dir: 1 | -1 } | null {
+  /** Signal state for the approach the agent is on: -1 none, 0 green, 1 amber, 2 red. */
+  private signalAt(e: Edge, dir: 1 | -1) {
+    const g = e.g, end = dir > 0 ? 4 : 1, start = dir > 0 ? 1 : 4;
+    if (!(g & end) || (e.L < 35 && g & start)) return -1; // short links inside divided junctions: one stop only
+    const [x, z] = endXZ(e, dir);
+    return signalState(x, z, (dir > 0 ? g & 8 : g & 2) ? 1 : 0);
+  }
+
+  /** Choose the way on at the end of the current edge and the curve through the junction. */
+  private makePlan(a: Agent, avoidCross = false): Plan | null {
     const node = a.dir > 0 ? a.e.b : a.e.a, list = this.nodeEdges.get(node) ?? [];
-    let total = 0; const c: { e: Edge; dir: 1 | -1; w: number }[] = [];
+    const [, t1] = this.trims(a.e, a, a.dir), p0 = this.poseAt(a.e, a.dir, t1, a.kind === Kind.Ped ? this.laneOff(a.e, a, a.dir) : a.off);
+    let total = 0; const c: (Plan & { w: number })[] = [];
+    const consider = (e: Edge, dir: 1 | -1, uturn: boolean) => {
+      const sides: (1 | -1)[] = a.kind === Kind.Ped ? [1, -1] : [a.side];
+      for (const side of sides) {
+        const [s0] = this.trims(e, a, dir), off1 = this.laneOff(e, a, dir, side), p1 = this.poseAt(e, dir, s0, off1);
+        const gapLen = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+        const cross = a.kind === Kind.Ped && gapLen > 4.5 && (e.f & F_CAR || a.e.f & F_CAR) !== 0;
+        const cos = p0[2] * p1[2] + p0[3] * p1[3], turn = Math.abs(cos) > 0.85 && cos > 0 ? 0 : Math.sign(p0[2] * p1[3] - p0[3] * p1[2]);
+        let w = uturn ? 0.08 : cos > 0.7 ? 4 : cos > -0.4 ? 1.3 : 0.12;
+        if (a.kind !== Kind.Ped) w *= 1 + e.k * 0.6;
+        else { if (cross) w *= avoidCross ? 0.01 : gapLen > 16 ? 0.08 : 0.45; if (a.kind === Kind.Ped && gapLen > 25) continue; }
+        c.push({ e, dir, s0, off1, side, node, curve: curve(p0, [p0[2], p0[3]], p1, [p1[2], p1[3]], cross || uturn), turn: uturn ? 2 : turn, cross, fromE: a.e, fromDir: a.dir, w });
+        total += w;
+      }
+    };
     for (const e of list) {
       if (e === a.e || e.a === e.b || !this.canUse(e, a, node)) continue;
-      const dir: 1 | -1 = e.a === node ? 1 : -1;
-      // initial direction of the candidate vs. current heading
-      const i = dir > 0 ? 0 : e.p.length - 2, j = dir > 0 ? 2 : e.p.length - 4;
-      const dx = e.p[j] - e.p[i], dz = e.p[j + 1] - e.p[i + 1], l = Math.hypot(dx, dz) || 1;
-      const cos = (dx * a.tx + dz * a.tz) / l;
-      let w = cos > 0.7 ? 4 : cos > -0.4 ? 1.3 : 0.12;
-      if (a.kind !== Kind.Ped) w *= 1 + e.k * 0.6;
-      c.push({ e, dir, w }); total += w;
+      consider(e, e.a === node ? 1 : -1, false);
     }
-    if (!c.length) {
-      if (a.kind === Kind.Ped || !(a.e.f & F_ONEWAY)) return { e: a.e, dir: (-a.dir) as 1 | -1 }; // dead end: turn around
-      return null;
+    if (!c.length || (a.kind === Kind.Ped && avoidCross && c.every((x) => x.cross))) {
+      if (a.kind === Kind.Ped || !(a.e.f & F_ONEWAY)) consider(a.e, (-a.dir) as 1 | -1, true); // dead end: turn around
     }
+    if (a.police && a.chase && a.route.length) { // follow the violator's route
+      const r = a.route[0], m = c.find((x) => x.e === r.e && x.dir === r.dir);
+      if (m) { a.route.shift(); return m; }
+    }
+    if (a.police && a.chase && c.length) { // lost the route: head toward the violator
+      a.route = [];
+      let best = c[0], bd = Infinity;
+      for (const x of c) { const d = Math.hypot(x.curve.p1[0] - a.chase.x, x.curve.p1[1] - a.chase.z) - (x.turn === 2 ? -50 : 0); if (d < bd) { bd = d; best = x; } }
+      return best;
+    }
+    if (!c.length) return null;
     let r = Math.random() * total;
     for (const x of c) { r -= x.w; if (r <= 0) return x; }
     return c[c.length - 1];
   }
 
-  private signalRed(a: Agent, gap: number) {
-    const e = a.e, g = e.g; if (!g || e.L < 35) return false; // short links inside divided junctions: one stop only
-    const has = a.dir > 0 ? g & 4 : g & 1; if (!has) return false;
-    const grp = (a.dir > 0 ? g & 8 : g & 2) ? 1 : 0, node = a.dir > 0 ? e.b : e.a;
-    const t = (this.time + hash(node) * CYCLE) % CYCLE, start = grp ? CYCLE / 2 : 0, rel = (t - start + CYCLE) % CYCLE;
-    if (rel < GREEN) return false;
-    if (rel < GREEN + AMBER) return gap > 7; // amber: stop only if there is room
+  /** True when the vehicle has to wait at the stop line before entering the junction. */
+  private mustYield(a: Agent, sig: number) {
+    const P = a.plan!;
+    for (const b of this.agents) // no room on the exit: don't block the junction
+      if (b !== a && b.kind !== Kind.Ped && !b.conn && b.e === P.e && b.dir === P.dir && b.s < P.s0 + (b.kind === Kind.Car ? 5 : 3) && Math.abs(b.off - P.off1) < 2.2) return true;
+    const sameLane = (c: Curve) => Math.abs(c.p0[0] - P.curve.p0[0]) + Math.abs(c.p0[1] - P.curve.p0[1]) < 1.8; // queue behind it instead
+    for (const b of this.inJunction.get(P.node) ?? []) {
+      if (b === a || !b.conn || (b.conn.fromE === P.fromE && b.conn.fromDir === P.fromDir && sameLane(b.conn.curve))) continue;
+      if (conflict(P.curve, b.conn.curve, b.kind === Kind.Ped ? 1.6 : a.kind === Kind.Car && b.kind === Kind.Car ? 2.4 : 1.9, b.conn.t)) return true;
+    }
+    const eta = (x: Agent) => x.toLine / Math.max(x.v, 2);
+    for (const b of this.approaching.get(P.node) ?? []) {
+      if (b === a || !b.plan || (b.plan.fromE === P.fromE && b.plan.fromDir === P.fromDir && sameLane(b.plan.curve)) || b.toLine > 18) continue;
+      if (b.committed || b.reckless || (b.police && b.chase)) { if (conflict(b.plan.curve, P.curve, 2.3)) return true; continue; } // can't stop any more / get out of their way
+      if (b.plan.fromE === P.fromE && b.plan.fromDir === P.fromDir) { // side by side, merging into the same lane: the one behind waits
+        if ((b.toLine < a.toLine - 0.5 || (Math.abs(b.toLine - a.toLine) <= 0.5 && b.id < a.id)) && conflict(b.plan.curve, P.curve, 2.3)) return true;
+        continue;
+      }
+      if (sig >= 0) { // at a green light only left turns wait for oncoming traffic that is also on green
+        if (P.turn !== -1 || b.plan.turn === -1 || this.signalAt(b.e, b.dir) !== 0) continue;
+      } else { // unsignalled: bigger road first, then whoever arrives first, then the older vehicle
+        if (a.committed) continue;
+        const pa = a.e.k * 1000 - eta(a) * 10 - a.id * 1e-6, pb = b.e.k * 1000 - eta(b) * 10 - b.id * 1e-6;
+        if (pb <= pa) continue;
+      }
+      if (conflict(b.plan.curve, P.curve)) return true;
+    }
+    return false;
+  }
+
+  /** Pedestrian: may we start crossing now? Walk signal at signalled junctions, otherwise a gap in the traffic. */
+  private mayCross(a: Agent) {
+    const P = a.plan!, cv = P.curve, dx = cv.p1[0] - cv.p0[0], dz = cv.p1[1] - cv.p0[1], L = Math.hypot(dx, dz) || 1, ux = dx / L, uz = dz / L;
+    const need = L / 1.35 + 3;
+    // signalled: walk with the traffic that runs parallel to the crossing
+    let best: { e: Edge; dir: 1 | -1; par: number } | null = null;
+    for (const e of this.nodeEdges.get(P.node) ?? []) {
+      if (!(e.f & F_CAR)) continue;
+      const atB = e.b === P.node, bit = atB ? 4 : 1; if (!(e.g & bit)) continue;
+      const i = atB ? e.p.length - 4 : 2, j = atB ? e.p.length - 2 : 0; // direction toward the junction
+      const vx = e.p[j] - e.p[i], vz = e.p[j + 1] - e.p[i + 1], vl = Math.hypot(vx, vz) || 1, par = Math.abs((vx * ux + vz * uz) / vl);
+      if (!best || par > best.par) best = { e, dir: atB ? 1 : -1, par };
+    }
+    if (best && best.par > 0.5) {
+      const [x, z] = endXZ(best.e, best.dir), grp = (best.dir > 0 ? best.e.g & 8 : best.e.g & 2) ? 1 : 0;
+      if (greenLeft(x, z, grp) < need) return false;
+    }
+    // and in any case: no car about to run us over
+    const mx = (cv.p0[0] + cv.p1[0]) / 2, mz = (cv.p0[1] + cv.p1[1]) / 2;
+    for (const b of this.agents) {
+      if (b.kind === Kind.Ped) continue;
+      const rx = mx - b.x, rz = mz - b.z, d = Math.hypot(rx, rz);
+      if (d < 6 || (d < 10 + b.v * 3 && b.v > 1 && (rx * b.tx + rz * b.tz) > 0)) return false;
+    }
+    for (const h of this.hitters) if (Math.hypot(mx - h.x, mz - h.z) < 12 && Math.hypot(h.vx, h.vz) > 2) return false;
     return true;
   }
 
   // ---------------- spawning ----------------
+  private newAgent(kind: Kind, e: Edge, dir: 1 | -1, s: number): Agent {
+    return {
+      kind, e, dir, s, seg: dir > 0 ? 0 : e.cum.length - 2, lane: Math.random(), side: Math.random() < 0.5 ? 1 : -1, v: 0, vmax: 0, off: 0, nudge: 0, nudgeT: 0,
+      plan: null, conn: null, toLine: 99, x: 0, z: 0, tx: 0, tz: 1, yaw: 0, color: (Math.random() * 1000) | 0, color2: (Math.random() * 1000) | 0,
+      scale: 0.93 + Math.random() * 0.12, phase: Math.random() * 6.3, wait: 0, id: this.nextId++, sig: false, ghost: 0,
+      reckless: false, police: false, chase: null, route: [], trail: [], pulled: 0, weaveT: 0, badT: 0, lights: false, committed: false,
+      idle: 0, idleAt: Math.random() < 0.12 ? Math.random() * e.L : Infinity, panic: 0, crossWait: 0, script: null, officer: false,
+    };
+  }
+  private place(a: Agent) {
+    const p = this.pose(a, a.e, a.dir, a.s, a.off, [0, 0, 0, 0]);
+    a.x = p[0]; a.z = p[1]; a.tx = p[2]; a.tz = p[3]; a.yaw = Math.atan2(a.tx, a.tz);
+  }
   private spawn(kind: Kind, fx: number, fz: number, rMin: number, rMax: number) {
     const keys: string[] = [];
     for (const [key, list] of this.byChunk) {
@@ -230,20 +375,16 @@ export class Traffic {
       if (!(e.f & flag) || (kind !== Kind.Ped && e.w < (kind === Kind.Car ? 5 : 3.5))) continue;
       if (Math.random() > e.L / 120 + 0.15) continue; // longer edges get more agents
       const dir: 1 | -1 = e.f & F_ONEWAY && kind !== Kind.Ped ? 1 : Math.random() < 0.5 ? 1 : -1;
-      const a: Agent = {
-        kind, e, dir, s: 0, seg: 0, lane: Math.random(), side: Math.random() < 0.5 ? 1 : -1, v: 0, vmax: 0, off: 0, conn: null,
-        x: 0, z: 0, tx: 0, tz: 1, yaw: 0, color: (Math.random() * 1000) | 0, color2: (Math.random() * 1000) | 0,
-        scale: 0.93 + Math.random() * 0.12, phase: Math.random() * 6.3, wait: 0, id: this.nextId++, nudge: 0, sig: false, ghost: 0,
-      };
-      const [t0, t1] = this.trims(e, a, dir); if (t1 - t0 < 2) continue;
+      const a = this.newAgent(kind, e, dir, 0);
+      const [t0, t1x] = this.trims(e, a, dir), t1 = kind === Kind.Ped ? t1x : t1x - CAR_HALF - 12; if (t1 - t0 < 2) continue; // vehicles: not between stop line and junction
       a.s = t0 + Math.random() * (t1 - t0);
       a.off = this.laneOff(e, a, dir);
       this.pose(a, e, dir, a.s, a.off, tmp);
       const d = Math.hypot(tmp[0] - fx, tmp[1] - fz); if (d < rMin || d > rMax) continue;
       const clear = kind === Kind.Ped ? 1.2 : 9;
       if (this.agents.some((b) => Math.abs(b.x - tmp[0]) < clear && Math.abs(b.z - tmp[1]) < clear && (b.kind === Kind.Ped) === (kind === Kind.Ped))) continue;
-      a.x = tmp[0]; a.z = tmp[1]; a.tx = tmp[2]; a.tz = tmp[3]; a.yaw = Math.atan2(a.tx, a.tz);
-      a.vmax = kind === Kind.Ped ? 1.1 + Math.random() * 0.5 : SPEED[Math.min(6, e.k)] * (kind === Kind.Scooter ? 0.85 : 1) * (0.85 + Math.random() * 0.25);
+      this.place(a);
+      a.vmax = kind === Kind.Ped ? 1.05 + Math.random() * 0.5 : SPEED[Math.min(6, e.k)] * (kind === Kind.Scooter ? 0.85 : 1) * (0.85 + Math.random() * 0.25);
       a.v = kind === Kind.Ped ? a.vmax : a.vmax * 0.7;
       this.agents.push(a);
       return true;
@@ -251,9 +392,106 @@ export class Traffic {
     return false;
   }
 
+  // ---------------- reckless drivers + police ----------------
+  private pickReckless(fx: number, fz: number) {
+    const c = this.agents.filter((a) => a.kind === Kind.Car && !a.conn && !a.police && Math.hypot(a.x - fx, a.z - fz) > 50 && Math.hypot(a.x - fx, a.z - fz) < 200);
+    const a = c[(Math.random() * c.length) | 0]; if (!a) return;
+    a.reckless = true; a.vmax = Math.max(a.vmax * 1.5, 17); a.badT = 0; a.trail = [{ e: a.e, dir: a.dir }];
+  }
+  private startChase(v: Agent) {
+    if (this.agents.some((a) => a.police && a.chase)) return true;
+    // spawn the patrol car ~70 m behind the violator on the road it came along
+    let acc = v.s, at: { e: Edge; dir: 1 | -1; s: number } | null = null, idx = v.trail.length - 1;
+    for (let i = v.trail.length - 2; i >= 0; i--) {
+      const t = v.trail[i]; if (acc + t.e.L >= 70) { at = { e: t.e, dir: t.dir, s: Math.max(2, t.e.L - (70 - acc)) }; idx = i; break; }
+      acc += t.e.L;
+    }
+    if (!at) { if (v.s < 15) return false; at = { e: v.e, dir: v.dir, s: Math.max(2, v.s - 40) }; idx = v.trail.length - 1; }
+    const p = this.newAgent(Kind.Car, at.e, at.dir, at.s);
+    p.police = true; p.chase = v; p.lights = true; p.weaveT = 0; p.vmax = 26; p.lane = v.lane; p.route = v.trail.slice(idx + 1).map((t) => ({ e: t.e, dir: t.dir }));
+    p.off = this.laneOff(p.e, p, p.dir); this.place(p); p.v = 12;
+    this.agents.push(p);
+    this.stats.chases++;
+    this.say('🚨 有車闖紅燈／超速！警車出動追捕中', v.x, v.z);
+    return true;
+  }
+  private endChase(p: Agent) {
+    const v = p.chase; p.chase = null; p.lights = false; p.vmax = 12; p.route = [];
+    if (v) { v.reckless = false; v.vmax = SPEED[Math.min(6, v.e.k)]; v.pulled = 0; }
+    this.recklessT = 70 + Math.random() * 70;
+  }
+  private officerWalk(p: Agent, v: Agent) {
+    // officer gets out of the patrol car (driver side = left) and walks to the violator's window, then back
+    const L = (a: Agent, d: number) => [a.x + a.tz * d, a.z - a.tx * d];
+    const from = L(p, 1.4), to = [v.x + v.tz * 1.5 - v.tx * 0.6, v.z - v.tx * 1.5 - v.tz * 0.6];
+    const o = this.newAgent(Kind.Ped, p.e, p.dir, p.s);
+    o.officer = true; o.vmax = 1.3; o.v = 1.3; o.idleAt = Infinity; o.x = from[0]; o.z = from[1];
+    o.script = { pts: [from, to, to, from], i: 0, hold: 0, holdAt: 2 };
+    this.agents.push(o);
+  }
+
+  // ---------------- pedestrians hit by cars ----------------
+  private box(w: number, h: number, d: number) { const k = `${w},${h},${d}`; let g = this.boxGeos.get(k); if (!g) this.boxGeos.set(k, (g = new THREE.BoxGeometry(w, h, d))); return g; }
+  private mat(c: THREE.Color) { const k = c.getHexString(); let m = this.boxMats.get(k); if (!m) this.boxMats.set(k, (m = new THREE.MeshLambertMaterial({ color: c }))); return m; }
+  private shatter(a: Agent, h: { vx: number; vz: number }) {
+    const shirt = a.officer ? OFFICER : SHIRTS[a.color % SHIRTS.length], pants = a.officer ? OFFICER_PANTS : PANTS[a.color2 % PANTS.length], s = a.scale;
+    const c = Math.cos(a.yaw), sn = Math.sin(a.yaw);
+    // head, chest, belly, two arms, two thighs, two shins: blocks flying with the car's momentum
+    const parts: [number, number, number, number, number, number, THREE.Color][] = [
+      [0, 1.65, 0, 0.24, 0.3, 0.24, SKIN], [0, 1.32, 0, 0.42, 0.3, 0.24, shirt], [0, 1.02, 0, 0.4, 0.28, 0.22, shirt],
+      [-0.28, 1.2, 0, 0.12, 0.54, 0.14, shirt], [0.28, 1.2, 0, 0.12, 0.54, 0.14, shirt],
+      [-0.11, 0.66, 0, 0.17, 0.42, 0.2, pants], [0.11, 0.66, 0, 0.17, 0.42, 0.2, pants], [-0.11, 0.22, 0, 0.17, 0.42, 0.2, pants], [0.11, 0.22, 0, 0.17, 0.42, 0.2, pants],
+    ];
+    const w = this.physics.world, sp = Math.hypot(h.vx, h.vz);
+    for (const [px, py, pz, bw, bh, bd, color] of parts) {
+      const x = a.x + (px * c + pz * sn) * s, z = a.z + (-px * sn + pz * c) * s, y = py * s;
+      const body = w.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(x, y, z).setRotation({ x: 0, y: Math.sin(a.yaw / 2), z: 0, w: Math.cos(a.yaw / 2) })
+        .setLinvel(h.vx * (0.75 + Math.random() * 0.5) + (Math.random() - 0.5) * 3, 2 + Math.random() * 3 + sp * 0.18, h.vz * (0.75 + Math.random() * 0.5) + (Math.random() - 0.5) * 3)
+        .setAngvel({ x: (Math.random() - 0.5) * 14, y: (Math.random() - 0.5) * 14, z: (Math.random() - 0.5) * 14 }).setCcdEnabled(true).setLinearDamping(0.15).setAngularDamping(0.3));
+      w.createCollider(RAPIER.ColliderDesc.cuboid((bw * s) / 2, (bh * s) / 2, (bd * s) / 2).setDensity(350).setFriction(0.8).setRestitution(0.25), body);
+      const mesh = new THREE.Mesh(this.box(bw * s, bh * s, bd * s), this.mat(color)); mesh.castShadow = true;
+      this.group.add(mesh);
+      this.debris.push({ body, mesh, t: 0 });
+    }
+    while (this.debris.length > 120) this.removeDebris(this.debris.shift()!);
+    this.stats.shattered++;
+    // everyone nearby runs away from the crash
+    for (const b of this.agents) if (b.kind === Kind.Ped && !b.officer && Math.hypot(b.x - a.x, b.z - a.z) < 28) {
+      b.panic = 8 + Math.random() * 4; b.idle = 0;
+      if ((a.x - b.x) * b.tx + (a.z - b.z) * b.tz > 0 && !b.conn) { b.dir = -b.dir as 1 | -1; b.s = b.e.L - b.s; b.side = -b.side as 1 | -1; b.plan = null; }
+    }
+  }
+  private removeDebris(d: Debris) { this.physics.world.removeRigidBody(d.body); d.mesh.removeFromParent(); }
+  private hits(dt: number) {
+    const H: Hitter[] = [...this.hitters];
+    for (const b of this.agents) if (b.kind !== Kind.Ped && b.v > 2.5 && Math.hypot(b.x - this.focus.x, b.z - this.focus.z) < 120)
+      H.push({ x: b.x, z: b.z, tx: b.tx, tz: b.tz, vx: b.tx * b.v, vz: b.tz * b.v, hl: b.kind === Kind.Car ? 2.15 : 0.95, hw: b.kind === Kind.Car ? 0.9 : 0.4 });
+    if (!H.length) return;
+    const dead = new Set<Agent>();
+    for (const a of this.agents) {
+      if (a.kind !== Kind.Ped) continue;
+      for (const h of H) {
+        if (Math.hypot(h.vx, h.vz) < 2.5) continue;
+        const rx = a.x - h.x, rz = a.z - h.z; if (Math.abs(rx) > 4 || Math.abs(rz) > 4) continue;
+        const along = rx * h.tx + rz * h.tz, lat = rx * h.tz - rz * h.tx;
+        if (Math.abs(along) < h.hl + 0.3 && Math.abs(lat) < h.hw + 0.25) { this.shatter(a, h); dead.add(a); break; }
+      }
+    }
+    if (dead.size) this.agents = this.agents.filter((a) => !dead.has(a));
+    for (const d of [...this.debris]) {
+      d.t += dt;
+      if (d.t > 25) { this.removeDebris(d); this.debris.splice(this.debris.indexOf(d), 1); continue; }
+      const t = d.body.translation(), r = d.body.rotation();
+      d.mesh.position.set(t.x, t.y, t.z); d.mesh.quaternion.set(r.x, r.y, r.z, r.w);
+      if (d.t > 21) d.mesh.scale.setScalar(Math.max(0.01, (25 - d.t) / 4));
+      if (t.y < -20) { this.removeDebris(d); this.debris.splice(this.debris.indexOf(d), 1); }
+    }
+  }
+
   // ---------------- simulation ----------------
   update(dt: number, focus: THREE.Vector3) {
-    this.time += dt; this.age += dt;
+    signalClock.t += dt; this.age += dt; this.messageT -= dt;
+    this.focus.x = focus.x; this.focus.z = focus.z;
     if ((this.scanT -= dt) <= 0) { this.scanT = 0.5; this.scan(); }
     const fx = focus.x, fz = focus.z, warm = this.age < 4; // fill the whole area at start, later only out of sight
     const R = { [Kind.Car]: [warm ? 15 : 110, 300], [Kind.Scooter]: [warm ? 15 : 110, 300], [Kind.Ped]: [warm ? 6 : 55, 170] } as Record<Kind, number[]>;
@@ -261,151 +499,263 @@ export class Traffic {
     for (const kind of [Kind.Car, Kind.Scooter, Kind.Ped]) {
       for (let n = 0; n < (warm ? 12 : 2) && counts[kind] < this.target[kind]; n++) { if (!this.spawn(kind, fx, fz, R[kind][0], R[kind][1])) break; counts[kind]++; }
     }
-    const tmp = [0, 0, 0, 0];
+    if (!warm && (this.recklessT -= dt) <= 0 && !this.agents.some((a) => a.reckless || (a.police && a.chase))) { this.pickReckless(fx, fz); this.recklessT = 30; }
+    // who is in / heading into which junction
+    this.inJunction.clear(); this.approaching.clear();
+    for (const a of this.agents) {
+      if (a.conn) { const l = this.inJunction.get(a.conn.node); if (l) l.push(a); else this.inJunction.set(a.conn.node, [a]); }
+      else if (a.kind !== Kind.Ped && a.plan && a.toLine < 25) { const l = this.approaching.get(a.plan.node); if (l) l.push(a); else this.approaching.set(a.plan.node, [a]); }
+    }
     const keep: Agent[] = [];
     for (const a of this.agents) {
-      // ---- desired speed: free road, vehicle/pedestrian/player ahead, red light ----
-      let gap = Infinity, blockedBySignal = false, leader: Agent | null = null, byObstacle = false;
-      const half = a.kind === Kind.Car ? CAR_HALF : a.kind === Kind.Scooter ? SC_HALF : 0.3;
-      if (a.kind !== Kind.Ped) {
-        const look = 6 + a.v * 2.5;
-        if (a.ghost > 0) a.ghost -= dt;
-        for (const b of this.agents) {
-          if (b === a || (a.ghost > 0 && b.kind !== Kind.Ped)) continue;
-          const dx = b.x - a.x, dz = b.z - a.z; if (Math.abs(dx) > look + 3 || Math.abs(dz) > look + 3) continue;
-          const along = dx * a.tx + dz * a.tz; if (along <= 0 || along > look) continue;
-          const lat = Math.abs(dx * a.tz - dz * a.tx), bw = b.kind === Kind.Car ? 0.9 : 0.4;
-          if (lat > bw + (a.kind === Kind.Car ? 0.95 : 0.45)) continue;
-          if (b.kind !== Kind.Ped && b.tx * a.tx + b.tz * a.tz < 0.5) continue; // crossing traffic: ignored (signals handle it)
-          const bh = b.kind === Kind.Car ? CAR_HALF : b.kind === Kind.Scooter ? SC_HALF : 0.3;
-          if (along - half - bh < gap) { gap = along - half - bh; leader = b; }
-        }
-        for (const o of this.obstacles) {
-          const dx = o.x - a.x, dz = o.z - a.z, along = dx * a.tx + dz * a.tz;
-          if (along <= 0 || along > look) continue;
-          if (Math.abs(dx * a.tz - dz * a.tx) > o.r + 1.0) continue;
-          if (along - half - o.r < gap) { gap = along - half - o.r; leader = null; byObstacle = true; }
-        }
-        if (!a.conn) {
-          const [, t1] = this.trims(a.e, a, a.dir), stop = t1 - 1 - half - a.s;
-          if (stop > -0.5 && this.signalRed(a, stop)) { gap = Math.min(gap, stop); blockedBySignal = true; }
-        }
-        const want = Math.min(a.vmax, Math.max(0, (gap - 1.5) / 1.4));
-        a.v = want > a.v ? Math.min(want, a.v + 2.6 * dt) : Math.max(want, a.v - 8 * dt);
-        if (gap < 1) a.v = 0;
-        // stuck behind something that is not a red light: change lane, and give up after a while if out of sight
-        a.sig = blockedBySignal || (!!leader && leader.sig && gap < 12);
-        a.wait = a.v < 0.2 && !a.sig ? a.wait + dt : 0;
-        // gridlock inside a junction (turning vehicles waiting on each other): squeeze through
-        if (a.conn && a.wait > 3 && !byObstacle) { a.ghost = 2.5; a.wait = 0; }
-        if (!a.conn && a.wait > 4 && a.wait - dt <= 4) { // pass it: change lane on multi-lane roads, otherwise swerve left
-          const multi = a.kind === Kind.Car && (a.e.f & F_ONEWAY ? a.e.w > 6 : a.e.w / 2 - (a.e.f & F_PARKING ? 2 : 0.3) > 4.6);
-          if (multi) a.lane = (a.lane + 0.5) % 1; else a.nudge = a.kind === Kind.Car ? -2.4 : -1.6;
-        }
-      } else {
-        a.v = a.vmax;
-        for (const o of this.obstacles) { const dx = o.x - a.x, dz = o.z - a.z, along = dx * a.tx + dz * a.tz; if (along > 0 && along < 1.6 && Math.abs(dx * a.tz - dz * a.tx) < o.r + 0.4) a.v = 0; }
-        a.wait = a.v === 0 ? a.wait + dt : 0;
-        if (a.wait > 2 && !a.conn) { // blocked (e.g. a parked player car): walk back the other way on the same sidewalk
-          a.dir = -a.dir as 1 | -1; a.s = a.e.L - a.s; a.side = -a.side as 1 | -1; a.wait = 0; a.v = a.vmax;
-        }
-        a.phase += dt * a.v * 5.2;
-      }
-      // ---- advance along the edge / junction connector ----
-      let alive = true, step = a.v * dt;
-      for (let guard = 0; guard < 3 && step > 0; guard++) {
-        if (a.conn) {
-          const c = a.conn; c.t += step; step = 0;
-          if (c.t >= c.len) { step = c.t - c.len; a.e = c.next; a.dir = c.dir; a.s = c.s; a.seg = c.dir > 0 ? 0 : c.next.cum.length - 2; a.conn = null; }
-        } else {
-          const [, t1] = this.trims(a.e, a, a.dir);
-          a.s += step; step = 0;
-          if (a.s >= t1) {
-            step = a.s - t1; a.s = t1;
-            const nx = this.chooseNext(a); if (!nx) { alive = false; break; }
-            const p0 = this.pose(a, a.e, a.dir, t1, a.off, [0, 0, 0, 0]);
-            const save = a.seg; a.seg = nx.dir > 0 ? 0 : nx.e.cum.length - 2;
-            const [n0] = this.trims(nx.e, a, nx.dir), off1 = this.laneOff(nx.e, a, nx.dir);
-            const p1 = this.pose(a, nx.e, nx.dir, n0, off1, [0, 0, 0, 0]); a.seg = save;
-            // control point: where the two lanes meet (falls back to the midpoint for straight-through or U-turns)
-            const den = p0[2] * p1[3] - p0[3] * p1[2], mx = (p0[0] + p1[0]) / 2, mz = (p0[1] + p1[1]) / 2;
-            let cx = mx, cz = mz;
-            if (Math.abs(den) > 0.25) {
-              const t = ((p1[0] - p0[0]) * p1[3] - (p1[1] - p0[1]) * p1[2]) / den;
-              const qx = p0[0] + p0[2] * t, qz = p0[1] + p0[3] * t;
-              if (t > 0 && Math.hypot(qx - mx, qz - mz) < 30) { cx = qx; cz = qz; }
-            }
-            const len = Math.hypot(cx - p0[0], cz - p0[1]) + Math.hypot(p1[0] - cx, p1[1] - cz);
-            a.conn = { p0: [p0[0], p0[1]], c: [cx, cz], p1: [p1[0], p1[1]], len: Math.max(0.01, len * 0.92), t: 0, next: nx.e, dir: nx.dir, s: n0 };
-            a.off = off1; a.nudge = 0;
-          }
-        }
-      }
-      if (!alive) continue;
-      // ---- pose ----
-      if (a.conn) {
-        const c = a.conn, t = Math.min(1, c.t / c.len), u = 1 - t;
-        const nx = u * u * c.p0[0] + 2 * u * t * c.c[0] + t * t * c.p1[0], nz = u * u * c.p0[1] + 2 * u * t * c.c[1] + t * t * c.p1[1];
-        let dx = 2 * u * (c.c[0] - c.p0[0]) + 2 * t * (c.p1[0] - c.c[0]), dz = 2 * u * (c.c[1] - c.p0[1]) + 2 * t * (c.p1[1] - c.c[1]);
-        const l = Math.hypot(dx, dz); if (l > 1e-4) { dx /= l; dz /= l; a.tx = dx; a.tz = dz; }
-        a.x = nx; a.z = nz;
-      } else {
-        const want = this.laneOff(a.e, a, a.dir) + a.nudge; a.off += (want - a.off) * Math.min(1, dt * 1.2); // lane changes ease in
-        this.pose(a, a.e, a.dir, a.s, a.off, tmp); a.x = tmp[0]; a.z = tmp[1]; a.tx = tmp[2]; a.tz = tmp[3];
-      }
-      let dy = Math.atan2(a.tx, a.tz) - a.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy));
-      a.yaw += dy * Math.min(1, dt * (a.kind === Kind.Ped ? 8 : 6));
-      // ---- despawn far away (or long-stuck out of sight) ----
-      const d = Math.hypot(a.x - fx, a.z - fz), far = a.kind === Kind.Ped ? 200 : 340;
-      if (d > far || (a.wait > 25 && d > 70)) continue;
-      keep.push(a);
+      if (a.kind === Kind.Ped ? this.stepPed(a, dt) : this.stepVehicle(a, dt)) {
+        const d = Math.hypot(a.x - fx, a.z - fz), far = a.kind === Kind.Ped ? 200 : 340;
+        if (d > far || (a.wait > 25 && d > 70)) { if (a.police && a.chase) this.endChase(a); continue; }
+        keep.push(a);
+      } else if (a.police && a.chase) this.endChase(a);
     }
+    for (const a of keep) if (a.police && a.chase && !keep.includes(a.chase)) this.endChase(a); // violator gone
     this.agents = keep;
+    this.hits(dt);
     this.render();
     this.colliders(fx, fz);
   }
 
+  /** Advance along the edge, through junction curves; returns false when the agent leaves the network. */
+  private advance(a: Agent, step: number) {
+    for (let guard = 0; guard < 3 && step > 0; guard++) {
+      if (a.conn) {
+        const c = a.conn; c.t += step; step = 0;
+        if (c.t >= c.curve.len) {
+          step = c.t - c.curve.len; a.e = c.e; a.dir = c.dir; a.s = c.s0; a.seg = c.dir > 0 ? 0 : c.e.cum.length - 2; a.conn = null; a.plan = null;
+          if (a.kind === Kind.Ped) { a.side = c.side; a.idleAt = Math.random() < 0.1 ? a.s + Math.random() * a.e.L : Infinity; }
+          if (a.reckless) { a.trail.push({ e: a.e, dir: a.dir }); if (a.trail.length > 30) a.trail.shift(); for (const p of this.agents) if (p.police && p.chase === a) p.route.push({ e: a.e, dir: a.dir }); }
+        }
+      } else {
+        const [, t1] = this.trims(a.e, a, a.dir);
+        a.s += step; step = 0;
+        if (a.s >= t1) {
+          step = a.s - t1; a.s = t1;
+          const P = a.plan ?? this.makePlan(a); if (!P) return false;
+          // rebuild the curve from where the agent really is (lane changes since planning)
+          const p0 = this.poseAt(a.e, a.dir, t1, a.off), p1 = this.poseAt(P.e, P.dir, P.s0, P.off1);
+          P.curve = curve(p0, [p0[2], p0[3]], p1, [p1[2], p1[3]], P.cross || P.turn === 2);
+          if (a.reckless && this.signalAt(a.e, a.dir) === 2) { this.stats.redRuns++; this.startChase(a); }
+          a.conn = { ...P, t: 0 }; a.off = P.off1; a.nudge = 0;
+        }
+      }
+    }
+    return true;
+  }
+  private poseFromState(a: Agent, dt: number) {
+    if (a.conn) {
+      const c = a.conn.curve, t = Math.min(1, a.conn.t / c.len), u = 1 - t;
+      a.x = u * u * c.p0[0] + 2 * u * t * c.c[0] + t * t * c.p1[0]; a.z = u * u * c.p0[1] + 2 * u * t * c.c[1] + t * t * c.p1[1];
+      let dx = 2 * u * (c.c[0] - c.p0[0]) + 2 * t * (c.p1[0] - c.c[0]), dz = 2 * u * (c.c[1] - c.p0[1]) + 2 * t * (c.p1[1] - c.c[1]);
+      const l = Math.hypot(dx, dz); if (l > 1e-4) { dx /= l; dz /= l; a.tx = dx; a.tz = dz; }
+    } else {
+      const want = this.laneOff(a.e, a, a.dir) + a.nudge; a.off += (want - a.off) * Math.min(1, dt * (a.kind === Kind.Ped ? 3 : 1.2)); // lane changes ease in
+      const p = this.pose(a, a.e, a.dir, a.s, a.off, [0, 0, 0, 0]); a.x = p[0]; a.z = p[1]; a.tx = p[2]; a.tz = p[3];
+    }
+    let dy = Math.atan2(a.tx, a.tz) - a.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+    a.yaw += dy * Math.min(1, dt * (a.kind === Kind.Ped ? 8 : 6));
+  }
+
+  private stepVehicle(a: Agent, dt: number) {
+    const half = a.kind === Kind.Car ? CAR_HALF : SC_HALF, chasing = a.police && !!a.chase;
+    const [, t1] = this.trims(a.e, a, a.dir);
+    a.toLine = a.conn ? 0 : t1 - 1 - half - a.s;
+    if (!a.conn && !a.plan && t1 - a.s < 35) a.plan = this.makePlan(a);
+    // ---- obstacles ahead: vehicles in the same direction, pedestrians, the player ----
+    let gap = Infinity, leader: Agent | null = null, onRed = false, yieldJ = false;
+    const look = 6 + a.v * 2.5;
+    if (a.ghost > 0) a.ghost -= dt;
+    for (const b of this.agents) {
+      if (b === a || (a.ghost > 0 && b.kind !== Kind.Ped)) continue;
+      const dx = b.x - a.x, dz = b.z - a.z; if (Math.abs(dx) > look + 3 || Math.abs(dz) > look + 3) continue;
+      const along = dx * a.tx + dz * a.tz; if (along <= 0 || along > look) continue;
+      const lat = Math.abs(dx * a.tz - dz * a.tx), bw = b.kind === Kind.Car ? 0.9 : b.kind === Kind.Scooter ? 0.4 : 0.35;
+      if (lat > Math.max(bw, b.kind === Kind.Ped ? 0 : CAR_HALF) + (a.kind === Kind.Car ? 0.95 : 0.45)) continue;
+      const dot = b.tx * a.tx + b.tz * a.tz;
+      if (b.kind !== Kind.Ped && (dot < -0.3 || (dot < 0.5 && !a.conn && !b.conn))) continue; // oncoming / crossing traffic is handled at the stop line
+      let bh = b.kind === Kind.Car ? CAR_HALF : b.kind === Kind.Scooter ? SC_HALF : 0.3;
+      if (b.kind !== Kind.Ped && dot < 0.9) { const sn = Math.sqrt(1 - dot * dot); if (lat > bw * Math.abs(dot) + bh * sn + (a.kind === Kind.Car ? 0.95 : 0.45)) continue; bh = bh * Math.abs(dot) + bw * sn; }
+      if (along - half - bh < gap) { gap = along - half - bh; leader = b; }
+    }
+    for (const o of this.obstacles) {
+      const dx = o.x - a.x, dz = o.z - a.z, along = dx * a.tx + dz * a.tz;
+      if (along <= 0 || along > look || Math.abs(dx * a.tz - dz * a.tx) > o.r + 1.0) continue;
+      if (along - half - o.r < gap) { gap = along - half - o.r; leader = null; }
+    }
+    // ---- stop line: red light, junction not clear, or someone with priority ----
+    if (!a.conn) {
+      let sig = this.signalAt(a.e, a.dir);
+      if (sig < 0 && a.plan && a.plan.e.L < 2 * half + 10) { const s2 = this.signalAt(a.plan.e, a.plan.dir); if (s2 === 2) sig = 2; } // light right behind a short link
+      if (a.toLine > -0.5 && sig > 0 && !a.reckless && !chasing && (sig === 2 || a.toLine > Math.max(3, (a.v * a.v) / 10))) { gap = Math.min(gap, a.toLine); onRed = true; }
+      else if (a.plan && a.toLine < 14 && !a.reckless && !chasing && this.mustYield(a, sig)) { gap = Math.min(gap, Math.max(0.3, a.toLine)); yieldJ = true; } // (checked up to the moment of entering)
+    }
+    let vmax = a.vmax;
+    if (!a.reckless && !chasing) {
+      const P = a.conn ?? a.plan;
+      if (P && P.turn !== 0) vmax = Math.min(vmax, a.conn ? 6.5 : 6.5 + Math.max(0, a.toLine) * 0.45); // slow for turns
+      if (!a.conn && a.plan && this.signalAt(a.e, a.dir) < 0 && (this.nodeEdges.get(a.plan.node)?.length ?? 0) > 2) vmax = Math.min(vmax, 6 + Math.max(0, a.toLine) * 0.4); // and for side streets
+      // keep to the lane the turn needs
+      if (!a.conn && a.plan && a.toLine > 12 && this.multiLane(a)) {
+        const want = a.plan.turn === 1 ? 0.99 : a.plan.turn === -1 ? 0.01 : a.lane;
+        if (want !== a.lane && this.laneFree(a, want)) a.lane = want;
+      }
+    }
+    // ---- make way for a police car chasing someone ----
+    if (!a.police) for (const p of this.agents) {
+      if (!p.police || !p.chase || p.chase === a) continue;
+      const dx = a.x - p.x, dz = a.z - p.z, along = dx * p.tx + dz * p.tz;
+      if (along > 0 && along < 40 && Math.abs(dx * p.tz - dz * p.tx) < 2.5 && a.tx * p.tx + a.tz * p.tz > 0.6) { vmax = Math.min(vmax, 4); if (!a.conn) a.nudge = a.kind === Kind.Car ? 1.6 : 0.8; }
+    }
+    if (a.pulled > 0) {
+      a.pulled -= dt; vmax = 0;
+      if (a.pulled <= 0) { for (const p of this.agents) if (p.police && p.chase === a) this.endChase(p); }
+    }
+    if (chasing) {
+      const v = a.chase!, dx = v.x - a.x, dz = v.z - a.z, d = Math.hypot(dx, dz);
+      a.weaveT += dt;
+      if (v.pulled <= 0 && (a.weaveT > 100 || d > 260)) { this.say('違規車輛逃逸，警車放棄追捕', a.x, a.z); this.endChase(a); return this.advance(a, a.v * dt) && (this.poseFromState(a, dt), true); }
+      const ahead = dx * a.tx + dz * a.tz > 0;
+      if (v.pulled > 0) vmax = d > 9 && ahead ? Math.min(14, 2 + (d - 9) * 0.5) : 0; // park behind it
+      else if ((d < 50 && ahead) || d < 14) { // siren right behind: the driver gives up and pulls over
+        v.pulled = 32; v.reckless = false; a.pulled = 0; this.stats.caught++;
+        this.say('👮 警察攔下違規車輛，開罰單中', v.x, v.z);
+        a.badT = 3.5; // officer gets out once both have stopped
+      }
+      if (v.pulled > 0 && a.badT > 0 && a.v < 0.3 && (a.badT -= dt) <= 0) this.officerWalk(a, v);
+    }
+    // ---- speed (car following with a time headway; reckless drivers tailgate) ----
+    const headway = a.reckless || chasing ? 0.6 : 1.4, margin = a.reckless || chasing ? 0.8 : 1.5;
+    const want = Math.min(vmax, Math.max(0, (gap - margin) / headway));
+    a.v = want > a.v ? Math.min(want, a.v + (a.reckless || chasing ? 4 : 2.6) * dt) : Math.max(want, a.v - (a.pulled > 0 ? 3 : 8) * dt);
+    if (gap < 0.6) a.v = 0;
+    a.committed = !a.conn && !onRed && !yieldJ && a.toLine < (a.v * a.v) / 14 + 0.5;
+    a.sig = onRed || yieldJ || (!!leader && leader.sig && gap < 12);
+    a.wait = a.v < 0.2 && !a.sig && a.pulled <= 0 && !(chasing && a.chase!.pulled > 0) ? a.wait + dt : 0;
+    if (!a.conn && a.wait > 4 && a.wait - dt <= 4) { // something parked in the lane: change lane, otherwise swerve left past it
+      if (this.multiLane(a)) a.lane = (a.lane + 0.5) % 1; else a.nudge = a.kind === Kind.Car ? -2.4 : -1.6;
+    }
+    if (a.wait > 20) { a.ghost = 3; a.wait = 0; } // last resort against a jam nobody can resolve
+    if (a.reckless) { // weave between lanes
+      a.badT += dt;
+      if ((a.weaveT -= dt) <= 0) { a.weaveT = 1.8 + Math.random() * 2; if (this.multiLane(a)) a.lane = Math.random(); }
+      if (a.badT > 45) a.badT = this.startChase(a) ? -999 : 35;
+    }
+    if (chasing && a.chase!.pulled <= 0) { // stuck behind traffic: overtake on the other side of the road with the siren on
+      a.idle = a.v < 1.5 && gap < 12 ? a.idle + dt : 0;
+      if (a.idle > 1.2) { a.idle = 0; a.ghost = 3; if (!a.conn) a.nudge = this.multiLane(a) ? (a.lane < 0.5 ? 3.2 : -3.2) : -(a.off + 1.6); }
+    }
+    if (!this.advance(a, a.v * dt)) return false;
+    this.poseFromState(a, dt);
+    return true;
+  }
+
+  private stepPed(a: Agent, dt: number) {
+    if (a.script) return this.stepScript(a, dt);
+    let v = a.panic > 0 ? 3.3 : a.vmax;
+    if (a.panic > 0) a.panic -= dt;
+    if (a.nudgeT > 0 && (a.nudgeT -= dt) <= 0) a.nudge = 0;
+    if (a.idle > 0) { a.idle -= dt; v = 0; }
+    else if (!a.conn && a.s >= a.idleAt) { a.idle = 3 + Math.random() * 6; a.idleAt = Infinity; v = 0; } // stop for a moment (phone, shop window)
+    const [, t1] = this.trims(a.e, a, a.dir);
+    if (!a.conn && !a.plan && t1 - a.s < 6) a.plan = this.makePlan(a);
+    // waiting at the kerb to cross
+    if (!a.conn && a.plan?.cross && t1 - a.s < 0.3) {
+      if (!this.mayCross(a) && a.panic <= 0) {
+        v = 0; a.crossWait += dt;
+        if (a.crossWait > 45) { a.plan = this.makePlan(a, true); a.crossWait = 0; } // give up, walk around the block instead
+        const cv = a.plan?.curve; if (cv) { a.tx = cv.p1[0] - cv.p0[0]; a.tz = cv.p1[1] - cv.p0[1]; const l = Math.hypot(a.tx, a.tz) || 1; a.tx /= l; a.tz /= l; } // face the road
+      } else a.crossWait = 0;
+    }
+    // walking past others: follow slower people, step aside for oncoming ones and for the player
+    for (const b of this.agents) {
+      if (b === a || b.kind !== Kind.Ped) continue;
+      const dx = b.x - a.x, dz = b.z - a.z; if (Math.abs(dx) > 2.5 || Math.abs(dz) > 2.5) continue;
+      const along = dx * a.tx + dz * a.tz, lat = dx * a.tz - dz * a.tx; // lat > 0: b is on our left
+      if (along <= 0 || along > 1.8 || Math.abs(lat) > 0.6) continue;
+      if (b.tx * a.tx + b.tz * a.tz > 0.5) v = Math.min(v, b.v + (along < 0.9 ? -0.3 : 0));
+      else if (!a.conn) { a.nudge = lat > 0 ? 0.55 : -0.55; a.nudgeT = 1.5; }
+    }
+    for (const o of this.obstacles) {
+      const dx = o.x - a.x, dz = o.z - a.z, along = dx * a.tx + dz * a.tz, lat = dx * a.tz - dz * a.tx;
+      if (along <= 0 || along > 2.2 || Math.abs(lat) > o.r + 0.6) continue;
+      if (!a.conn) { a.nudge = lat > 0 ? o.r + 0.7 : -(o.r + 0.7); a.nudgeT = 2; }
+      if (along < 0.9) v = 0;
+    }
+    a.v = v;
+    a.wait = v === 0 && a.idle <= 0 && !a.plan?.cross ? a.wait + dt : 0;
+    if (a.wait > 3 && !a.conn) { a.dir = -a.dir as 1 | -1; a.s = a.e.L - a.s; a.side = -a.side as 1 | -1; a.plan = null; a.wait = 0; } // truly blocked: walk back
+    a.phase += dt * a.v * (a.panic > 0 ? 3.6 : 5.2);
+    if (!this.advance(a, a.v * dt)) return false;
+    if (!(v === 0 && a.plan?.cross)) this.poseFromState(a, dt);
+    else { let dy = Math.atan2(a.tx, a.tz) - a.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy)); a.yaw += dy * Math.min(1, dt * 5); }
+    return true;
+  }
+  private stepScript(a: Agent, dt: number) {
+    const S = a.script!;
+    if (S.hold > 0) { S.hold -= dt; a.v = 0; return true; }
+    const t = S.pts[S.i + 1]; if (!t) return false;
+    const dx = t[0] - a.x, dz = t[1] - a.z, d = Math.hypot(dx, dz);
+    if (d < 0.15) { S.i++; if (S.i === S.holdAt) S.hold = 8; return S.i < S.pts.length - 1; }
+    a.v = a.vmax; const st = Math.min(d, a.v * dt);
+    a.tx = dx / d; a.tz = dz / d; a.x += a.tx * st; a.z += a.tz * st; a.phase += dt * a.v * 5.2;
+    let dy = Math.atan2(a.tx, a.tz) - a.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy)); a.yaw += dy * Math.min(1, dt * 8);
+    return true;
+  }
+
   private render() {
-    const o = this.o, M = this.meshes;
-    const n = { car: 0, scooter: 0, ped: 0 };
+    const o = this.o, M = this.meshes, flash = Math.floor(signalClock.t * 5) % 2 === 0;
+    const n = { car: 0, scooter: 0, ped: 0, police: 0 };
     const set = (m: THREE.InstancedMesh, i: number, c?: THREE.Color) => { o.updateMatrix(); m.setMatrixAt(i, o.matrix); if (c) m.setColorAt(i, c); };
     for (const a of this.agents) {
       o.rotation.set(0, a.yaw, 0, 'YXZ'); o.scale.setScalar(1); o.position.set(a.x, 0, a.z);
-      if (a.kind === Kind.Car) set(M.car, n.car++, CARS[a.color % CARS.length]);
-      else if (a.kind === Kind.Scooter) {
+      if (a.kind === Kind.Car) {
+        set(M.car, n.car++, a.police ? WHITE : CARS[a.color % CARS.length]);
+        if (a.police && n.police < 2) {
+          const i = n.police++; set(M.stripe, i);
+          set(M.lbRed, i, a.lights && flash ? RED_ON : LIGHT_OFF); set(M.lbBlue, i, a.lights && !flash ? BLUE_ON : LIGHT_OFF);
+        }
+      } else if (a.kind === Kind.Scooter) {
         const i = n.scooter++;
         set(M.scooter, i, SCOOTERS[a.color % SCOOTERS.length]);
         set(M.rShirt, i, SHIRTS[a.color2 % SHIRTS.length]); set(M.rHelmet, i, HELMETS[a.color % HELMETS.length]); set(M.rFixed, i);
       } else {
-        const i = n.ped++, sw = Math.sin(a.phase) * 0.55 * Math.min(1, a.v);
+        const i = n.ped++, amp = a.panic > 0 ? 0.9 : 0.55, sw = Math.sin(a.phase) * amp * Math.min(1, a.v);
         const bob = Math.abs(Math.cos(a.phase)) * 0.04 * a.scale * Math.min(1, a.v);
         o.scale.setScalar(a.scale); o.position.y = bob;
-        set(M.pedShirt, i, SHIRTS[a.color % SHIRTS.length]); set(M.pedHead, i);
-        const hy = 0.87 * a.scale + bob, c = Math.cos(a.yaw), s = Math.sin(a.yaw);
+        set(M.pedShirt, i, a.officer ? OFFICER : SHIRTS[a.color % SHIRTS.length]); set(M.pedHead, i);
+        const c = Math.cos(a.yaw), s = Math.sin(a.yaw), lean = a.panic > 0 ? 0.18 : 0;
         for (const k of [-1, 1]) {
-          const lx = k * 0.11 * a.scale;
-          o.position.set(a.x + lx * c, hy, a.z - lx * s); o.rotation.set(k * sw, a.yaw, 0, 'YXZ');
-          set(M.leg, i * 2 + (k > 0 ? 1 : 0), PANTS[a.color2 % PANTS.length]);
+          const lx = k * 0.11 * a.scale, ax = k * 0.28 * a.scale;
+          o.position.set(a.x + lx * c, 0.87 * a.scale + bob, a.z - lx * s); o.rotation.set(k * sw, a.yaw, 0, 'YXZ');
+          set(M.leg, i * 2 + (k > 0 ? 1 : 0), a.officer ? OFFICER_PANTS : PANTS[a.color2 % PANTS.length]);
+          o.position.set(a.x + ax * c, 1.44 * a.scale + bob, a.z - ax * s); o.rotation.set(-k * sw * 0.8 - lean, a.yaw, 0, 'YXZ');
+          set(M.arm, i * 2 + (k > 0 ? 1 : 0), a.officer ? OFFICER : SHIRTS[a.color % SHIRTS.length]);
         }
       }
     }
     M.car.count = n.car; M.scooter.count = M.rShirt.count = M.rHelmet.count = M.rFixed.count = n.scooter;
-    M.pedShirt.count = M.pedHead.count = n.ped; M.leg.count = n.ped * 2;
+    M.pedShirt.count = M.pedHead.count = n.ped; M.leg.count = M.arm.count = n.ped * 2;
+    M.stripe.count = M.lbRed.count = M.lbBlue.count = n.police;
     for (const m of Object.values(M)) { m.instanceMatrix.needsUpdate = true; if (m.instanceColor) m.instanceColor.needsUpdate = true; }
   }
 
   private colliders(fx: number, fz: number) {
     const near = this.agents.filter((a) => Math.abs(a.x - fx) < 45 && Math.abs(a.z - fz) < 45)
       .sort((a, b) => Math.hypot(a.x - fx, a.z - fz) - Math.hypot(b.x - fx, b.z - fz));
-    const used = new Set<Agent>();
-    for (const p of this.pools) if (p.agent && !near.includes(p.agent)) { p.agent = null; p.col.setEnabled(false); p.body.setTranslation({ x: 0, y: -50, z: 0 }, false); }
+    const nearSet = new Set(near), used = new Set<Agent>();
+    for (const p of this.pools) if (p.agent && !nearSet.has(p.agent)) { p.agent = null; p.col.setEnabled(false); p.body.setTranslation({ x: 0, y: -50, z: 0 }, false); }
     for (const p of this.pools) if (p.agent) used.add(p.agent);
     for (const a of near) {
       if (used.has(a)) continue;
       const p = this.pools.find((q) => !q.agent && q.kind === a.kind); if (!p) continue;
       p.agent = a; used.add(a); p.col.setEnabled(true);
       p.body.setTranslation({ x: a.x, y: 0, z: a.z }, true);
-      p.body.setRotation(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), a.yaw), true);
+      p.body.setRotation({ x: 0, y: Math.sin(a.yaw / 2), z: 0, w: Math.cos(a.yaw / 2) }, true);
     }
     for (const p of this.pools) {
       if (!p.agent) continue;

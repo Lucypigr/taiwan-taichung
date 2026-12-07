@@ -61,6 +61,7 @@ export class ChunkManager {
       }
       if (d > LOD.unload) { this.physics.removeChunk(key); c.dispose(); this.chunks.delete(key); continue; }
       const wantDetail = c.detail?.parent ? d < LOD.detail + LOD.detailHyst : d < LOD.detail;
+      if (c.detail?.parent) c.updateLights();
       if (wantDetail) {
         if (!c.detail && builds < 1) { c.buildDetail(); builds++; }
         if (c.detail && !c.detail.parent) { this.root.add(c.detail); c.far?.removeFromParent(); }

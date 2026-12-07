@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { RAPIER, WORLD_ONLY, type Physics } from './physics';
+import { RAPIER, WORLD_ONLY, VEHICLE_GROUPS, type Physics } from './physics';
 
 export interface DriveInput { throttle: number; steer: number; handbrake: boolean }
 
@@ -33,10 +33,10 @@ export class Vehicle {
     this.body = w.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(pos.x, 1.0, pos.z).setRotation(q)
       .setCcdEnabled(true).setLinearDamping(0.05).setAngularDamping(0.8).setCanSleep(true));
     const h = CAR.half;
-    w.createCollider(RAPIER.ColliderDesc.cuboid(h.x, h.y, h.z).setFriction(0.4).setRestitution(0.05)
+    w.createCollider(RAPIER.ColliderDesc.cuboid(h.x, h.y, h.z).setFriction(0.4).setRestitution(0.05).setCollisionGroups(VEHICLE_GROUPS)
       .setMassProperties(CAR.mass, { x: 0, y: -0.45, z: 0 }, { x: 900, y: 1900, z: 1700 }, { x: 0, y: 0, z: 0, w: 1 }), this.body);
     // cabin
-    w.createCollider(RAPIER.ColliderDesc.cuboid(1.1, 0.33, 0.78).setTranslation(-0.2, h.y + 0.33, 0).setMass(0.0001), this.body);
+    w.createCollider(RAPIER.ColliderDesc.cuboid(1.1, 0.33, 0.78).setTranslation(-0.2, h.y + 0.33, 0).setMass(0.0001).setCollisionGroups(VEHICLE_GROUPS), this.body);
     this.ctrl = w.createVehicleController(this.body);
     for (const [x, z] of [[CAR.wheelX, CAR.wheelZ], [CAR.wheelX, -CAR.wheelZ], [-CAR.wheelX, CAR.wheelZ], [-CAR.wheelX, -CAR.wheelZ]]) {
       this.ctrl.addWheel({ x, y: CAR.wheelY, z }, { x: 0, y: -1, z: 0 }, { x: 0, y: 0, z: 1 }, CAR.rest, CAR.wheelRadius);

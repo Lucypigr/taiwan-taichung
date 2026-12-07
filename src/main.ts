@@ -8,6 +8,7 @@ import { Player } from './player';
 import { Vehicle } from './vehicle';
 import { isTouch, TouchControls, goFullscreenLandscape } from './touch';
 import { Traffic } from './world/traffic';
+import { signalClock } from './world/signals';
 
 const REGION = 'taichung';
 const DATA_URL = `${import.meta.env.BASE_URL}data/${REGION}`; // relative base -> works on GitHub Pages sub-paths
@@ -133,8 +134,14 @@ async function main() {
       const ob = traffic.obstacles; ob.length = 0;
       if (!driving) ob.push({ x: player.position.x, z: player.position.z, r: 0.45 });
       for (const c of cars) { const p = c.position, f = new THREE.Vector3(1, 0, 0).applyQuaternion(c.quaternion); for (const k of [-1.4, 0, 1.4]) ob.push({ x: p.x + f.x * k, z: p.z + f.z * k, r: 1.0 }); }
+      const hs = traffic.hitters; hs.length = 0; // moving cars knock pedestrians over
+      for (const c of cars) {
+        const v = c.body.linvel(); if (v.x * v.x + v.z * v.z < 6) continue;
+        const f = new THREE.Vector3(1, 0, 0).applyQuaternion(c.quaternion); f.y = 0; f.normalize();
+        hs.push({ x: c.position.x, z: c.position.z, tx: f.x, tz: f.z, vx: v.x, vz: v.z, hl: 2.2, hw: 0.95 });
+      }
       traffic.update(dt, driving ? driving.position : player.position);
-    }
+    } else signalClock.t += dt;
 
     // ---- camera + streaming ----
     const focus = driving ? driving.position : player.position;
@@ -162,6 +169,8 @@ async function main() {
         touch.update({ driving: !!driving, nearCar: near, canReset: !!driving?.flipped });
         $('prompt').textContent = driving?.flipped ? '車子翻了，按「扶正」' : near ? '按「上車」' : '';
       } else $('prompt').textContent = driving ? '按 F 下車 · 空白鍵煞車' + (driving.flipped ? ' · 按 R 扶正' : '') : near ? '按 F 上車' : '';
+      const toast = $('toast');
+      if (traffic && traffic.messageT > 0) { toast.textContent = traffic.message; toast.classList.add('on'); } else toast.classList.remove('on');
       $('speed').textContent = driving ? `${Math.abs(driving.speed * 3.6).toFixed(0)} km/h` : '';
     }
     input.endFrame(stepped);

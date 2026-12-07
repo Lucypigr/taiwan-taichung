@@ -184,7 +184,7 @@ for (const w of ways.values()) {
   width = Math.min(width, 48);
   const oneway = t.oneway === 'yes' || t.junction === 'roundabout';
   const sw = DRIVE[hw] && t.service !== 'parking_aisle' && hw !== 'service' ? SIDEWALK[base] ?? 0 : 0;
-  roadList.push({ id: w.id, hw, base, drive: !!DRIVE[hw], width, sw, oneway, name: t.name || '', nodes: w.nodes, pts, lanes: parseInt(t.lanes) || 0 });
+  roadList.push({ id: w.id, hw, base, drive: !!DRIVE[hw], width, sw, oneway, name: t.name || '', nodes: w.nodes, pts, lanes: parseInt(t.lanes) || 0, crossing: t.footway === 'crossing' });
 }
 // junctions (nodes shared by >=2 drivable ways or interior node used twice)
 const nodeRoads = new Map();
@@ -361,7 +361,6 @@ let tlCount = 0;
 for (const [n, rad] of junction) {
   const rs = nodeRoads.get(n); const J = pt(n);
   if (Math.max(...rs.map((r) => RANK[r.base] || 0)) < 3) continue;
-  const signal = signalNodes.some((s) => Math.hypot(s[0] - J[0], s[1] - J[1]) < 30);
   for (const r of rs) {
     if (r.width < 6) continue;
     const idx = r.nodes.indexOf(n);
@@ -372,13 +371,6 @@ for (const [n, rad] of junction) {
       const dx = (Q[0] - J[0]) / L, dz = (Q[1] - J[1]) / L;
       const d = rad - 1.5; // crosswalk center, just before the junction box
       addPoint('cw', J[0] + dx * d, J[1] + dz * d, ang(dx, dz), r.width, 3.5);
-      if (signal) {
-        // pole on the right-hand corner for traffic approaching the junction (Taiwan drives on the right)
-        const nx = dz, nz = -dx; // right side when facing junction (direction -d)
-        const off = r.width / 2 + 0.8;
-        addPoint('tl', J[0] + dx * (rad + 0.5) - nx * off, J[1] + dz * (rad + 0.5) - nz * off, ang(-dx, -dz), Math.min(r.width / 2 + 0.5, 9));
-        tlCount++;
-      }
     }
   }
 }
@@ -903,7 +895,7 @@ if (ortho) {
 // 2 phase group at a, 4 signal at b, 8 phase group at b). ra/rb: junction radius to cut the corner at each end.
 {
   const CAR_OK = (r) => r.drive && r.hw !== 'service' && r.base !== 'living_street' && r.width >= 4.5;
-  const PED_OK = (r) => r.sw > 0 || ['pedestrian', 'footway', 'path', 'living_street'].includes(r.base);
+  const PED_OK = (r) => !r.crossing && (r.sw > 0 || ['pedestrian', 'footway', 'path', 'living_street'].includes(r.base)); // crossings: peds cross at junction crosswalks instead
   const netRoads = roadList.filter((r) => CAR_OK(r) || PED_OK(r));
   const use = new Map();
   for (const r of netRoads) { r.nodes.forEach((n, i) => use.set(n, (use.get(n) || 0) + (i === 0 || i === r.nodes.length - 1 ? 2 : 1))); }
@@ -947,11 +939,29 @@ if (ortho) {
     let ref = null; const group = new Map();
     if (signal) {
       const out = (x) => { const q = x.end ? x.e.pts[x.e.pts.length - 2] : x.e.pts[1]; return Math.atan2(q[0] - P0[0], q[1] - P0[1]); };
-      const widest = cars.reduce((p, q) => (q.e.r.width > p.e.r.width ? q : p));
+      const widest = cars.reduce((p, q) => (q.e.r.width > p.e.r.width || (q.e.r.width === p.e.r.width && q.e.r.id < p.e.r.id) ? q : p));
       ref = out(widest);
       for (const x of cars) group.set(x, Math.abs(Math.sin(out(x) - ref)) > 0.7 ? 1 : 0);
+      // traffic-light pole on the right-hand corner of every approach (Taiwan drives on the right), lamp state follows the
+      // same phase group the cars obey: [x, z, ang, armLen, junctionX, junctionZ, group]
     }
-    nodeInfo.set(k, { rad, signal, group });
+    nodeInfo.set(k, { rad, signal, group, P0, cars });
+  }
+  const edgeLen = (e) => e.pts.reduce((s, p, i) => (i ? s + Math.hypot(p[0] - e.pts[i - 1][0], p[1] - e.pts[i - 1][1]) : 0), 0);
+  for (const [k, { signal, group, P0, cars }] of nodeInfo) {
+    if (!signal) continue;
+    {
+      const rr = Math.max(...cars.map((x) => x.e.r.width / 2 + x.e.r.sw));
+      for (const x of cars) {
+        const r = x.e.r; if (r.width < 6) continue;
+        const q = x.end ? x.e.pts[x.e.pts.length - 2] : x.e.pts[1], L = Math.hypot(q[0] - P0[0], q[1] - P0[1]); if (L < 1) continue;
+        const dx = (q[0] - P0[0]) / L, dz = (q[1] - P0[1]) / L, nx = dz, nz = -dx, off = r.width / 2 + 0.8;
+        if (!x.end && r.oneway) continue; // one-way leaving the junction: no approach to signal
+        if (edgeLen(x.e) < 35 && nodeInfo.get(x.end ? x.e.a : x.e.b)?.signal) continue; // link inside a divided junction (cars don't stop here either)
+        addPoint('tl', P0[0] + dx * (rr + 0.5) - nx * off, P0[1] + dz * (rr + 0.5) - nz * off, Math.atan2(-dx, -dz), Math.min(r.width / 2 + 0.5, 9), r1(P0[0]), r1(P0[1]), group.get(x));
+        tlCount++;
+      }
+    }
   }
   for (const e of edges) {
     const inR = (p) => Math.abs(p[0]) < HALF - 2 && Math.abs(p[1]) < HALF - 2;
@@ -992,7 +1002,7 @@ const mid = [(best.A[0] + best.B[0]) / 2, (best.A[1] + best.B[1]) / 2];
 const edge = best.r.width / 2 + best.r.sw / 2;
 // spawn on the sidewalk at a spot with no tree / lamp / pole between the player and the street
 const obstacles = [];
-for (const c of chunks.values()) for (const [arr, st] of [[c.trees, 3], [c.lamps, 3], [c.tl, 4], [c.bu, 3]]) for (let i = 0; i < (arr?.length || 0); i += st) if (Math.hypot(arr[i] - mid[0], arr[i + 1] - mid[1]) < 60) obstacles.push([arr[i], arr[i + 1]]);
+for (const c of chunks.values()) for (const [arr, st] of [[c.trees, 3], [c.lamps, 3], [c.tl, 7], [c.bu, 3]]) for (let i = 0; i < (arr?.length || 0); i += st) if (Math.hypot(arr[i] - mid[0], arr[i + 1] - mid[1]) < 60) obstacles.push([arr[i], arr[i + 1]]);
 const clear = (x, z) => obstacles.every((o) => Math.hypot(o[0] - x, o[1] - z) > 2.2);
 let so = 0;
 for (const t of [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6, 8, -8, 10, -10]) {
@@ -1015,7 +1025,7 @@ for (const [k, c] of chunks) {
   stats.roads += c.roads?.length || 0; stats.areas += c.areas?.length || 0;
   stats.buildings += c.bld?.length || 0; stats.inferredBuildings += c.bld?.filter((b) => b.g).length || 0; stats.officialBuildings += c.bld?.filter((b) => b.v).length || 0;
   stats.lamps += (c.lamps?.length || 0) / 3; stats.trees += (c.trees?.length || 0) / 3; stats.scooters += (c.sc?.length || 0) / 4;
-  stats.trafficLights += (c.tl?.length || 0) / 4; stats.parkedCars = (stats.parkedCars || 0) + (c.pc?.length || 0) / 4; stats.hedgeSegments = (stats.hedgeSegments || 0) + (c.hg?.length || 0) / 5; stats.shrubs = (stats.shrubs || 0) + (c.bu?.length || 0) / 3; stats.crosswalks += (c.cw?.length || 0) / 5; stats.trafficEdges = (stats.trafficEdges || 0) + (c.nt?.length || 0);
+  stats.trafficLights += (c.tl?.length || 0) / 7; stats.parkedCars = (stats.parkedCars || 0) + (c.pc?.length || 0) / 4; stats.hedgeSegments = (stats.hedgeSegments || 0) + (c.hg?.length || 0) / 5; stats.shrubs = (stats.shrubs || 0) + (c.bu?.length || 0) / 3; stats.crosswalks += (c.cw?.length || 0) / 5; stats.trafficEdges = (stats.trafficEdges || 0) + (c.nt?.length || 0);
 }
 const manifest = {
   version: 1, region: REGION.id, name: REGION.name, center: REGION.center, halfSize: HALF, chunkSize: CS, grid: N,
