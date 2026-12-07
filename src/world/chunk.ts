@@ -6,6 +6,14 @@ import { buildDetailed, buildFar, type Bucket, type BuildCtx } from './buildings
 import { instanced, scooterColor, carColor, TREE_KINDS, type PropKind } from './props';
 import { SignAtlas } from './textures';
 import { buildLandmark, buildLandmarkFar } from './landmarks';
+import { signalState } from './signals';
+
+// lit signal lamp: small bright box in front of the head's red / amber / green slot
+let _litGeo: THREE.BufferGeometry | null = null, _litMat: THREE.Material | null = null;
+const litGeo = () => (_litGeo ??= new THREE.BoxGeometry(0.26, 0.26, 0.04));
+const litMat = () => (_litMat ??= new THREE.MeshBasicMaterial({ toneMapped: false }));
+const LIT = [new THREE.Color('#3dff7a'), new THREE.Color('#ffc21a'), new THREE.Color('#ff2a1a')];
+const _lo = new THREE.Object3D();
 
 const C = {
   // palette sampled from 2026 street-level imagery of 七期 (Mapillary)
@@ -22,6 +30,7 @@ export interface PointCollider { x: number; z: number; r: number; h: number }
 export class Chunk {
   base = new THREE.Group();
   detail: THREE.Group | null = null;
+  lights: { mesh: THREE.InstancedMesh; state: Int8Array } | null = null;
   far: THREE.Group | null = null;
   colTri: { v: Float32Array; i: Uint32Array } | null = null;
   colPoints: PointCollider[] = [];
@@ -151,15 +160,24 @@ export class Chunk {
     }
     add(instanced('scooter', d.sc, 4, P, (o, r) => { o.position.set(r[0], 0, r[1]); o.rotation.y = r[2]; return scooterColor(r[3]); }));
     add(instanced('busstop', d.bs, 3, P, (o, r) => { o.position.set(r[0], 0, r[1]); }));
-    add(instanced('tlPole', d.tl, 4, P, (o, r) => { o.position.set(r[0], 0, r[1]); o.rotation.y = r[2]; }));
-    add(instanced('tlArm', d.tl, 4, P, (o, r) => { o.position.set(r[0], 0, r[1]); o.rotation.y = r[2]; o.scale.set(r[3], 1, 1); }));
-    add(instanced('tlHead', d.tl, 4, P, (o, r) => {
+    add(instanced('tlPole', d.tl, 7, P, (o, r) => { o.position.set(r[0], 0, r[1]); o.rotation.y = r[2]; }));
+    add(instanced('tlArm', d.tl, 7, P, (o, r) => { o.position.set(r[0], 0, r[1]); o.rotation.y = r[2]; o.scale.set(r[3], 1, 1); }));
+    add(instanced('tlHead', d.tl, 7, P, (o, r) => {
       const a = r[2]; o.position.set(r[0] - Math.cos(a) * r[3] * 0.8, 5.55, r[1] + Math.sin(a) * r[3] * 0.8); o.rotation.y = a;
     }));
+    // the lit lamp of each signal head, switched by updateLights() from the shared signal clock
+    const tl = d.tl ?? [];
+    if (tl.length) {
+      const n = tl.length / 7, m = new THREE.InstancedMesh(litGeo(), litMat(), n);
+      m.frustumCulled = false; m.castShadow = false;
+      this.lights = { mesh: m, state: new Int8Array(n).fill(-1) };
+      this.addInst(grp, m);
+      this.updateLights();
+    }
     this.detail = grp;
     this.colTri = { v: new Float32Array(ctx.col.v), i: new Uint32Array(ctx.col.i) };
     const pts = (arr: number[] | undefined, stride: number, r: number, h: number) => { for (let i = 0; i < (arr?.length ?? 0); i += stride) this.colPoints.push({ x: arr![i], z: arr![i + 1], r, h }); };
-    pts(d.lamps, 3, 0.15, 9); pts(d.tl, 4, 0.15, 6); pts(d.trees, 3, 0.25, 4);
+    pts(d.lamps, 3, 0.15, 9); pts(d.tl, 7, 0.15, 6); pts(d.trees, 3, 0.25, 4);
     const pc = d.pc ?? []; // parked cars: two cylinders along the body
     for (let i = 0; i < pc.length; i += 4) for (const k of [-1.2, 1.2]) this.colPoints.push({ x: pc[i] + Math.sin(pc[i + 2]) * k, z: pc[i + 1] + Math.cos(pc[i + 2]) * k, r: 0.9, h: 1.5 });
   }
@@ -174,6 +192,21 @@ export class Chunk {
     const farC = TREE_KINDS.map((k) => { const c = new THREE.Color(k.far); return new THREE.Color(c.r / base.r, c.g / base.g, c.b / base.b); });
     const ft = instanced('treeFar', this.data.trees, 3, getMats().prop, (o, r, i) => { o.position.set(r[0], 0, r[1]); o.scale.setScalar(r[2]); return tk ? farC[tk[i]] ?? farC[0] : undefined; });
     if (ft) { ft.castShadow = false; this.addInst(this.far, ft); }
+  }
+
+  /** Show the current red / amber / green lamp of every signal head (only touches heads whose state changed). */
+  updateLights() {
+    const L = this.lights, tl = this.data.tl; if (!L || !tl) return;
+    let dirty = false;
+    for (let i = 0; i < L.state.length; i++) {
+      const r = tl.slice(i * 7, i * 7 + 7), st = signalState(r[4], r[5], r[6]);
+      if (st === L.state[i]) continue;
+      L.state[i] = st; dirty = true;
+      const a = r[2], hx = r[0] - Math.cos(a) * r[3] * 0.8, hz = r[1] + Math.sin(a) * r[3] * 0.8, lx = [0.38, 0, -0.38][st];
+      _lo.position.set(hx + lx * Math.cos(a) - 0.175 * Math.sin(a), 5.55, hz - lx * Math.sin(a) - 0.175 * Math.cos(a)); _lo.rotation.set(0, a, 0); _lo.updateMatrix();
+      L.mesh.setMatrixAt(i, _lo.matrix); L.mesh.setColorAt(i, LIT[st]);
+    }
+    if (dirty) { L.mesh.instanceMatrix.needsUpdate = true; if (L.mesh.instanceColor) L.mesh.instanceColor.needsUpdate = true; }
   }
 
   dispose() {

@@ -5,6 +5,10 @@ export type R = typeof RAPIER;
 export { RAPIER };
 /** Collision groups for rays that should only see the static world + player vehicles (not traffic / pedestrians). */
 export const WORLD_ONLY = 0x00010001;
+/** Player on foot: world member + 'blocks pedestrians' bit (traffic pedestrians collide only with this). */
+export const PLAYER_GROUPS = 0x0009ffff;
+/** Drivable cars: pass through pedestrian capsules (traffic.ts breaks the pedestrian apart instead). */
+export const VEHICLE_GROUPS = 0x0001ffff;
 
 /** Rapier world + on-demand static colliders per chunk. */
 export class Physics {

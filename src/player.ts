@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { RAPIER, type Physics } from './physics';
+import { RAPIER, PLAYER_GROUPS, type Physics } from './physics';
 import type { Input } from './input';
 
 const HALF_H = 0.55, RADIUS = 0.35; // capsule: total height ~1.8 m
@@ -17,7 +17,7 @@ export class Player {
   constructor(physics: Physics, pos: THREE.Vector3) {
     const w = physics.world;
     this.body = w.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(pos.x, pos.y + HALF_H + RADIUS, pos.z));
-    this.collider = w.createCollider(RAPIER.ColliderDesc.capsule(HALF_H, RADIUS), this.body);
+    this.collider = w.createCollider(RAPIER.ColliderDesc.capsule(HALF_H, RADIUS).setCollisionGroups(PLAYER_GROUPS), this.body);
     this.ctrl = w.createCharacterController(0.04);
     this.ctrl.enableAutostep(0.35, 0.2, true);
     this.ctrl.enableSnapToGround(0.3);
@@ -65,7 +65,7 @@ export class Player {
     if (this.grounded && input.hit('Space')) this.vy = 6.5;
     this.vy -= 22 * dt;
     const desired = { x: move.x * speed * dt, y: this.vy * dt, z: move.z * speed * dt };
-    this.ctrl.computeColliderMovement(this.collider, desired, RAPIER.QueryFilterFlags.EXCLUDE_SENSORS);
+    this.ctrl.computeColliderMovement(this.collider, desired, RAPIER.QueryFilterFlags.EXCLUDE_SENSORS, PLAYER_GROUPS);
     const mv = this.ctrl.computedMovement();
     this.grounded = this.ctrl.computedGrounded();
     if (this.grounded && this.vy < 0) this.vy = 0;
