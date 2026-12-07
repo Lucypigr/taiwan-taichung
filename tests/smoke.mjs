@@ -26,6 +26,13 @@ let s = await state();
 ok(s.chunks.loaded > 10 && s.chunks.detail > 0, `chunks streamed (${JSON.stringify(s.chunks)}, colliders ${s.colliders})`);
 ok(Math.abs(s.y) < 0.3, `player standing on ground (y=${s.y.toFixed(2)})`);
 console.log('HUD:', s.loc, '|', s.hud.replace(/\n/g, ' | '));
+{ // ambient traffic + pedestrians spawn around the player and move
+  const snap = () => page.evaluate(() => window.__game.traffic.agents.map((a) => [a.id, a.kind, a.x, a.z]));
+  const t0 = await snap(); await sleep(3000); const t1 = new Map((await snap()).map((r) => [r[0], r]));
+  const moved = t0.filter((r) => t1.has(r[0]) && Math.hypot(t1.get(r[0])[2] - r[2], t1.get(r[0])[3] - r[3]) > 0.5).length;
+  const kinds = [0, 1, 2].map((k) => t0.filter((r) => r[1] === k).length);
+  ok(kinds.every((n) => n > 5) && moved > t0.length * 0.5, `traffic: ${kinds[0]} cars, ${kinds[1]} scooters, ${kinds[2]} pedestrians; ${moved} moving`);
+}
 await page.screenshot({ path: `${out}/01-spawn.png` });
 
 // walk forward + run

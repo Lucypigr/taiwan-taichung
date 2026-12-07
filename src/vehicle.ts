@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { RAPIER, type Physics } from './physics';
+import { RAPIER, WORLD_ONLY, type Physics } from './physics';
 
 export interface DriveInput { throttle: number; steer: number; handbrake: boolean }
 
@@ -103,7 +103,7 @@ export class Vehicle {
   }
 
   /** Must be called before world.step(). */
-  step(dt: number) { this.ctrl.updateVehicle(dt); }
+  step(dt: number) { this.ctrl.updateVehicle(dt, undefined, WORLD_ONLY); } // wheels ride on the road, not on pedestrians
 
   /** Put the car back on its wheels (key R). */
   reset() {

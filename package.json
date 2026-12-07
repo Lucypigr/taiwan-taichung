@@ -8,7 +8,7 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "data:fetch": "node scripts/fetch-osm.mjs",
-    "test": "node tests/data.test.mjs && node tests/vehicle.test.mjs",
+    "test": "node tests/data.test.mjs && node tests/vehicle.test.mjs && node tests/traffic.test.mjs",
     "data:gov": "node scripts/fetch-gov.mjs",
     "data:trees": "node scripts/fetch-trees.mjs",
     "data:ortho": "node scripts/fetch-ortho.mjs && node scripts/sample-ortho.mjs",

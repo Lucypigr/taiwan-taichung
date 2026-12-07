@@ -896,6 +896,86 @@ if (ortho) {
   console.log(`tree species: ${real} surveyed, kinds ${kinds.join('/')} (broad/upright/黑板樹/小葉欖仁/palm/落羽松/flowering/榕樹/欒樹)`);
 }
 
+// ---------- traffic network (moving cars, scooters, pedestrians) ----------
+// A graph of the real road network: edges run between junctions (split to <= 150 m), stored in the chunk of each
+// end node so the runtime can follow them as chunks stream in. Flags: 1 cars, 2 pedestrians, 4 one-way,
+// 8 planted median on the left (no left sidewalk), 16 kerbside parking. g: traffic-signal bits (1 signal at a,
+// 2 phase group at a, 4 signal at b, 8 phase group at b). ra/rb: junction radius to cut the corner at each end.
+{
+  const CAR_OK = (r) => r.drive && r.hw !== 'service' && r.base !== 'living_street' && r.width >= 4.5;
+  const PED_OK = (r) => r.sw > 0 || ['pedestrian', 'footway', 'path', 'living_street'].includes(r.base);
+  const netRoads = roadList.filter((r) => CAR_OK(r) || PED_OK(r));
+  const use = new Map();
+  for (const r of netRoads) { r.nodes.forEach((n, i) => use.set(n, (use.get(n) || 0) + (i === 0 || i === r.nodes.length - 1 ? 2 : 1))); }
+  const isNode = (n) => use.get(n) >= 2;
+  const idx = new Map(); let nNodes = 0, nEdges = 0, nCar = 0, nPed = 0, lenCar = 0;
+  const nodeIdx = (key) => { if (!idx.has(key)) idx.set(key, nNodes++); return idx.get(key); };
+  const edges = [];
+  for (const r of netRoads) {
+    let cur = [];
+    const flush = (endKey) => {
+      if (cur.length < 2) return;
+      const pts = cur.map((c) => c.p), keys = [cur[0].k, endKey];
+      // split long edges with virtual nodes
+      let L = 0; const cum = [0]; for (let i = 1; i < pts.length; i++) cum.push(L += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
+      if (L < 0.5) return;
+      const parts = Math.max(1, Math.ceil(L / 150));
+      let start = 0, prevKey = keys[0];
+      for (let k = 1; k <= parts; k++) {
+        const target = (L * k) / parts; let end = start; while (end < pts.length - 1 && cum[end] < target - 1e-6) end++;
+        if (k < parts && (end === start || end === pts.length - 1)) continue; // can't split at a vertex here
+        const key = k === parts ? keys[1] : `v${r.id}_${end}`;
+        edges.push({ r, pts: pts.slice(start, end + 1), a: prevKey, b: key });
+        start = end; prevKey = key;
+      }
+    };
+    for (let i = 0; i < r.nodes.length; i++) {
+      const n = r.nodes[i], p = pt(n); if (!p) { cur = []; continue; }
+      cur.push({ p, k: n });
+      if (i > 0 && isNode(n)) { flush(n); cur = [{ p, k: n }]; }
+    }
+  }
+  // per graph node: incident edges, junction radius, signal + phase group
+  const inc = new Map();
+  for (const e of edges) for (const [end, k] of [[0, e.a], [1, e.b]]) { if (!inc.has(k)) inc.set(k, []); inc.get(k).push({ e, end }); }
+  const nodeInfo = new Map();
+  for (const [k, list] of inc) {
+    const P0 = list[0].end ? list[0].e.pts[list[0].e.pts.length - 1] : list[0].e.pts[0];
+    const cars = list.filter((x) => CAR_OK(x.e.r));
+    const rad = list.length >= 3 ? Math.max(...list.map((x) => x.e.r.drive ? x.e.r.width / 2 : 0)) : 0;
+    const signal = typeof k === 'number' && cars.length >= 3 && Math.max(...cars.map((x) => RANK[x.e.r.base] || 0)) >= 3 && signalNodes.some((s) => Math.hypot(s[0] - P0[0], s[1] - P0[1]) < 30);
+    let ref = null; const group = new Map();
+    if (signal) {
+      const out = (x) => { const q = x.end ? x.e.pts[x.e.pts.length - 2] : x.e.pts[1]; return Math.atan2(q[0] - P0[0], q[1] - P0[1]); };
+      const widest = cars.reduce((p, q) => (q.e.r.width > p.e.r.width ? q : p));
+      ref = out(widest);
+      for (const x of cars) group.set(x, Math.abs(Math.sin(out(x) - ref)) > 0.7 ? 1 : 0);
+    }
+    nodeInfo.set(k, { rad, signal, group });
+  }
+  for (const e of edges) {
+    const inR = (p) => Math.abs(p[0]) < HALF - 2 && Math.abs(p[1]) < HALF - 2;
+    if (!e.pts.every(inR)) continue;
+    const r = e.r, car = CAR_OK(r), ped = PED_OK(r);
+    const A = nodeInfo.get(e.a), B = nodeInfo.get(e.b);
+    let g = 0;
+    for (const [info, end, bitS, bitG] of [[A, 0, 1, 2], [B, 1, 4, 8]]) {
+      if (!info.signal || !car) continue;
+      const x = inc.get(end ? e.b : e.a).find((y) => y.e === e && y.end === end);
+      g |= bitS; if (info.group.get(x)) g |= bitG;
+    }
+    const parking = (r.base === 'residential' || r.base === 'tertiary' || r.base === 'unclassified') && !r.oneway;
+    const o = { i: nEdges++, a: nodeIdx(e.a), b: nodeIdx(e.b), p: flat(e.pts), w: r2(r.width), s: r.sw || 0, k: RANK[r.base] || 0,
+      f: (car ? 1 : 0) | (ped ? 2 : 0) | (r.oneway ? 4 : 0) | (r.mg ? 8 : 0) | (parking ? 16 : 0) };
+    if (g) o.g = g;
+    if (A.rad) o.ra = r1(A.rad); if (B.rad) o.rb = r1(B.rad);
+    const L = e.pts.reduce((s, p, i) => (i ? s + Math.hypot(p[0] - e.pts[i - 1][0], p[1] - e.pts[i - 1][1]) : 0), 0);
+    if (car) { nCar++; lenCar += L; } if (ped) nPed++;
+    for (const key of new Set([chunkOf(...e.pts[0]), chunkOf(...e.pts[e.pts.length - 1])])) if (key) (C(key).nt ||= []).push(o);
+  }
+  console.log(`traffic network: ${nEdges} edges (${nCar} for cars, ${(lenCar / 1000).toFixed(0)} km; ${nPed} walkable), ${nNodes} nodes`);
+}
+
 // ---------- spawn + cars ----------
 const shizheng = roadList.filter((r) => r.name === '市政路');
 const [sx0, sz0] = project(24.1575, 120.6445); // spawn near 台中七期 (the original map centre), not the region centre
@@ -935,7 +1015,7 @@ for (const [k, c] of chunks) {
   stats.roads += c.roads?.length || 0; stats.areas += c.areas?.length || 0;
   stats.buildings += c.bld?.length || 0; stats.inferredBuildings += c.bld?.filter((b) => b.g).length || 0; stats.officialBuildings += c.bld?.filter((b) => b.v).length || 0;
   stats.lamps += (c.lamps?.length || 0) / 3; stats.trees += (c.trees?.length || 0) / 3; stats.scooters += (c.sc?.length || 0) / 4;
-  stats.trafficLights += (c.tl?.length || 0) / 4; stats.parkedCars = (stats.parkedCars || 0) + (c.pc?.length || 0) / 4; stats.hedgeSegments = (stats.hedgeSegments || 0) + (c.hg?.length || 0) / 5; stats.shrubs = (stats.shrubs || 0) + (c.bu?.length || 0) / 3; stats.crosswalks += (c.cw?.length || 0) / 5;
+  stats.trafficLights += (c.tl?.length || 0) / 4; stats.parkedCars = (stats.parkedCars || 0) + (c.pc?.length || 0) / 4; stats.hedgeSegments = (stats.hedgeSegments || 0) + (c.hg?.length || 0) / 5; stats.shrubs = (stats.shrubs || 0) + (c.bu?.length || 0) / 3; stats.crosswalks += (c.cw?.length || 0) / 5; stats.trafficEdges = (stats.trafficEdges || 0) + (c.nt?.length || 0);
 }
 const manifest = {
   version: 1, region: REGION.id, name: REGION.name, center: REGION.center, halfSize: HALF, chunkSize: CS, grid: N,

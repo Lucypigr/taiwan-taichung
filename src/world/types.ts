@@ -2,6 +2,8 @@
 export interface RoadData { t: string; w: number; p: number[]; s?: number; n?: string; o?: 1; mg?: number } // mg: planted median width on the left
 export interface AreaData { t: string; p: number[] }
 export interface BuildingData { id: number; h: number; mh?: number; p: number[]; k: string; fe: number; n?: string; g?: 1; v?: 1; s?: string[]; rc?: number; lm?: string } // g: inferred, v: official footprint, rc: roof colour sampled from aerial imagery, lm: hand-modelled landmark style
+/** Traffic graph edge (see build-map 'traffic network'): flags f = 1 cars, 2 pedestrians, 4 one-way, 8 median on the left, 16 kerb parking. */
+export interface NetEdge { i: number; a: number; b: number; p: number[]; w: number; s: number; k: number; f: number; g?: number; ra?: number; rb?: number }
 export interface ChunkData {
   roads?: RoadData[];
   areas?: AreaData[];
@@ -20,6 +22,7 @@ export interface ChunkData {
   hg?: number[]; // hedges [x1, z1, x2, z2, width]
   pc?: number[]; // parked cars [x, z, ang, colorIdx]
   bu?: number[]; // shrub clumps [x, z, scale]
+  nt?: NetEdge[]; // traffic graph edges touching this chunk
 }
 export interface Manifest {
   region: string; name: string; halfSize: number; chunkSize: number; grid: number; chunks: string[];

@@ -8,6 +8,7 @@ ok(m.chunks.length > 0 && m.chunkSize > 0, `manifest has ${m.chunks.length} chun
 ok(/OpenStreetMap/.test(m.attribution), 'manifest carries OSM attribution');
 let roads = 0, blds = 0, bad = 0, names = new Set(), real = 0, roofs = 0;
 const lms = new Map(); let tkOk = 0, tkTotal = 0; const kinds = new Set();
+const ntAll = new Map(); let ntBad = 0;
 const H = m.halfSize, CS = m.chunkSize;
 for (const k of m.chunks) {
   ok.silent = true;
@@ -23,6 +24,7 @@ for (const k of m.chunks) {
     if (b.lm) lms.set(b.lm, (lms.get(b.lm) || 0) + 1);
     if (!(b.h > 0) || b.p.length < 6 || b.p.some((v) => !Number.isFinite(v))) bad++;
   }
+  for (const e of c.nt || []) { ntAll.set(e.i, e); if (e.p.length < 4 || e.p.some((v) => !Number.isFinite(v)) || !(e.w > 0)) ntBad++; }
   if (c.trees?.length) { tkTotal++; if (c.tk?.length === c.trees.length / 3) tkOk++; for (const k of c.tk || []) kinds.add(k); }
 }
 ok(bad === 0, `all geometry finite and clipped to its chunk (bad=${bad})`);
@@ -38,4 +40,13 @@ ok(lms.size >= 35 && (lms.get('mrt') || 0) >= 7, `${lms.size} landmark models, $
 ok(tkOk === tkTotal && kinds.size >= 8, `tree species model per tree in every chunk (${tkOk}/${tkTotal}), ${kinds.size} kinds`);
 ok(m.sources?.some((x) => x.name.includes('喬木植栽')), 'surveyed street-tree source recorded');
 ok(Math.abs(m.spawn.x) < H && Math.abs(m.spawn.z) < H, 'spawn inside region');
+{ // traffic graph: drivable + walkable edges, connected at shared nodes, with signalled junctions
+  const E = [...ntAll.values()], deg = new Map();
+  for (const e of E) for (const n of [e.a, e.b]) deg.set(n, (deg.get(n) || 0) + 1);
+  const car = E.filter((e) => e.f & 1), ped = E.filter((e) => e.f & 2), sig = E.filter((e) => e.g);
+  const joined = car.filter((e) => deg.get(e.a) > 1 && deg.get(e.b) > 1).length;
+  ok(ntBad === 0 && car.length > 10000 && ped.length > 10000, `traffic graph: ${car.length} drivable, ${ped.length} walkable edges`);
+  ok(joined > car.length * 0.9, `drivable edges connected at both ends (${joined}/${car.length})`);
+  ok(sig.length > 1000, `signalled junction approaches: ${sig.length}`);
+}
 process.exit(fails ? 1 : 0);
