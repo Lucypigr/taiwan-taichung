@@ -3,16 +3,16 @@ import { GeoBuilder, col } from './builder';
 import type { ChunkData } from './types';
 import { getMats } from './materials';
 import { buildDetailed, buildFar, type Bucket, type BuildCtx } from './buildings';
-import { instanced, scooterColor, carColor } from './props';
+import { instanced, scooterColor, carColor, TREE_KINDS, type PropKind } from './props';
 import { SignAtlas } from './textures';
 import { buildLandmark, buildLandmarkFar } from './landmarks';
 
 const C = {
   // palette sampled from 2026 street-level imagery of 七期 (Mapillary)
-  ground: col('#9d9a8c'), sidewalk: col('#b5aea3'), asphalt: col('#505257'), foot: col('#c4bcae'), median: col('#56883f'), curb: col('#c9c6be'),
+  ground: col('#9d9a8c'), sidewalk: col('#b5aea3'), asphalt: col('#505257'), foot: col('#c4bcae'), median: col('#5a8442'), curb: col('#c9c6be'),
   yellow: col('#e2bd3a'), white: col('#efefef'), red: col('#c4372f'), viaduct: col('#c9c6be'), viaductUnder: col('#f2f0ea'), barrier: col('#d9ddd6'),
   hedge: col('#3f7a33'),
-  area: { park: col('#6da352'), pitch: col('#5c9a49'), track: col('#b0573f'), dirt: col('#a48a66'), parking: col('#6f7073'), plaza: col('#cdc5b4'), school: col('#b6ae98') } as Record<string, THREE.Color>,
+  area: { park: col('#77985a'), pitch: col('#66914f'), track: col('#b0573f'), dirt: col('#a48a66'), parking: col('#6f7073'), plaza: col('#cdc5b4'), school: col('#b6ae98') } as Record<string, THREE.Color>,
 };
 const RANK: Record<string, number> = { primary: 5, trunk: 5, secondary: 4, tertiary: 3, unclassified: 2, residential: 2, living_street: 1, service: 1 };
 const DRIVE = new Set(Object.keys(RANK).concat(['primary_link', 'secondary_link', 'tertiary_link', 'trunk_link']));
@@ -125,12 +125,18 @@ export class Chunk {
     add(instanced('ac', ctx.ac, 4, P, (o, r) => { o.position.set(r[0], r[1], r[2]); o.rotation.y = r[3]; }));
     add(instanced('tank', ctx.tanks, 4, P, (o, r) => { o.position.set(r[0], r[1], r[2]); o.scale.setScalar(r[3]); }));
     add(instanced('lamp', d.lamps, 3, P, (o, r) => { o.position.set(r[0], 0, r[1]); o.rotation.y = r[2]; }));
-    const trees = d.trees ?? [], broad: number[] = [], tall: number[] = [];
-    for (let i = 0; i < trees.length; i += 3) ((i / 3) % 6 === 5 ? tall : broad).push(trees[i], trees[i + 1], trees[i + 2]);
+    // trees: one InstancedMesh per model kind (real species where surveyed, see build-map)
+    const trees = d.trees ?? [], byModel = new Map<PropKind, { data: number[]; tint: number[] }>();
+    for (let i = 0; i < trees.length; i += 3) {
+      const n = i / 3, k = TREE_KINDS[d.tk?.[n] ?? (n % 6 === 5 ? 1 : 0)] ?? TREE_KINDS[0];
+      const g = byModel.get(k.kind) ?? byModel.set(k.kind, { data: [], tint: [] }).get(k.kind)!;
+      g.data.push(trees[i], trees[i + 1], trees[i + 2]); g.tint.push(k.tint);
+    }
     const tint = (i: number) => new THREE.Color(1, 1, 1).multiplyScalar(0.85 + ((i * 37) % 23) / 75);
-    const placeTree = (o: THREE.Object3D, r: number[], i: number) => { o.position.set(r[0], 0, r[1]); o.scale.set(r[2], r[2] * (0.9 + (i % 5) * 0.05), r[2]); o.rotation.y = i * 1.7; return tint(i); };
-    add(instanced('tree', broad, 3, P, placeTree));
-    add(instanced('treeTall', tall, 3, P, placeTree));
+    for (const [kind, g] of byModel) add(instanced(kind, g.data, 3, P, (o, r, i) => {
+      o.position.set(r[0], 0, r[1]); o.scale.set(r[2], r[2] * (0.9 + (i % 5) * 0.05), r[2]); o.rotation.y = i * 1.7;
+      return tint(i).multiplyScalar(g.tint[i]);
+    }));
     add(instanced('bush', d.bu, 3, P, (o, r, i) => { o.position.set(r[0], 0, r[1]); o.scale.set(r[2], r[2] * (0.8 + (i % 4) * 0.12), r[2]); o.rotation.y = i * 2.3; return tint(i * 3); }));
     add(instanced('car', d.pc, 4, P, (o, r) => { o.position.set(r[0], 0, r[1]); o.rotation.y = r[2]; return carColor(r[3]); }));
     // hedges (綠籬) along kerbs and medians, merged into one mesh
@@ -164,7 +170,9 @@ export class Chunk {
     for (const bd of this.data.bld ?? []) if (!buildLandmarkFar(bd, g)) buildFar(bd, g);
     this.far = new THREE.Group(); this.far.name = `far-${this.key}`;
     this.mesh(g, getMats().plain, this.far);
-    const ft = instanced('treeFar', this.data.trees, 3, getMats().prop, (o, r) => { o.position.set(r[0], 0, r[1]); o.scale.setScalar(r[2]); });
+    const tk = this.data.tk, base = new THREE.Color('#4b8539'); // treeFar blob base colour
+    const farC = TREE_KINDS.map((k) => { const c = new THREE.Color(k.far); return new THREE.Color(c.r / base.r, c.g / base.g, c.b / base.b); });
+    const ft = instanced('treeFar', this.data.trees, 3, getMats().prop, (o, r, i) => { o.position.set(r[0], 0, r[1]); o.scale.setScalar(r[2]); return tk ? farC[tk[i]] ?? farC[0] : undefined; });
     if (ft) { ft.castShadow = false; this.addInst(this.far, ft); }
   }
 

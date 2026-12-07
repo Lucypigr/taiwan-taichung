@@ -10,6 +10,7 @@
     "data:fetch": "node scripts/fetch-osm.mjs",
     "test": "node tests/data.test.mjs && node tests/vehicle.test.mjs",
     "data:gov": "node scripts/fetch-gov.mjs",
+    "data:trees": "node scripts/fetch-trees.mjs",
     "data:ortho": "node scripts/fetch-ortho.mjs && node scripts/sample-ortho.mjs",
     "data:build": "node scripts/build-map.mjs"
   },

@@ -29,6 +29,11 @@ for (const f of readdirSync('data/raw').filter((f) => f.startsWith(REGION.id))) 
     (e.type === 'node' ? nodes : e.type === 'way' ? ways : rels).set(e.id, e);
   }
 }
+// surveyed street trees with species (臺中市主要道路喬木植栽, scripts/fetch-trees.mjs)
+const TREES_FILE = `data/sources/${REGION.id}_trees.json.gz`;
+const treeSrc = existsSync(TREES_FILE) ? JSON.parse(gunzipSync(readFileSync(TREES_FILE)).toString('utf8')) : null;
+const survey = treeSrc ? Array.from({ length: treeSrc.trees.length / 7 }, (_, j) => { const t = treeSrc.trees.slice(j * 7, j * 7 + 7); return { x: t[0], z: t[1], sp: treeSrc.species[t[2]], h: t[3], road: t[5] }; }) : null;
+const surveyAt = new Map(); // "x,z" (rounded like the chunk data) -> surveyed tree
 // measurements from the aerial orthophoto (scripts/sample-ortho.mjs): roof colours + real tree positions
 const ORTHO_FILE = `data/sources/${REGION.id}_ortho.json.gz`;
 const ortho = existsSync(ORTHO_FILE) ? JSON.parse(gunzipSync(readFileSync(ORTHO_FILE)).toString('utf8')) : null;
@@ -751,6 +756,116 @@ for (const b of allBlds) {
   C(k).bld.push(o);
 }
 
+// ---------- real trees from the orthophoto: off the viaduct, trunks pushed out of carriageways ----------
+if (ortho) {
+  const segDist = (p, A, B) => { const dx = B[0] - A[0], dz = B[1] - A[1], l2 = dx * dx + dz * dz || 1, t = Math.max(0, Math.min(1, ((p[0] - A[0]) * dx + (p[1] - A[1]) * dz) / l2)); const q = [A[0] + dx * t, A[1] + dz * t]; return [Math.hypot(p[0] - q[0], p[1] - q[1]), q]; };
+  let moved = 0, dropped = 0, kept = 0;
+  const T = ortho.trees.slice();
+  // surveyed street trees: snap the nearest photo-detected tree to the surveyed trunk, or add the tree if the photo missed it
+  if (survey) {
+    const G = 7, grid = new Map();
+    for (let i = 0; i < T.length; i += 3) { const k = Math.floor(T[i] / G) + ',' + Math.floor(T[i + 1] / G); (grid.get(k) || grid.set(k, []).get(k)).push(i); }
+    const claimed = new Set(); let snapped = 0, added = 0;
+    for (const s of survey) {
+      let best = -1, bd = 6.5;
+      const gx = Math.floor(s.x / G), gz = Math.floor(s.z / G);
+      for (let u = -1; u <= 1; u++) for (let v = -1; v <= 1; v++) for (const i of grid.get(gx + u + ',' + (gz + v)) || []) { const d = Math.hypot(T[i] - s.x, T[i + 1] - s.z); if (d < bd && !claimed.has(i)) { bd = d; best = i; } }
+      if (best >= 0) { claimed.add(best); T[best] = s.x; T[best + 1] = s.z; snapped++; } else { T.push(s.x, s.z, 1); added++; }
+      surveyAt.set(r1(s.x) + ',' + r1(s.z), s);
+    }
+    console.log(`surveyed street trees: ${survey.length} (${snapped} matched a photo-detected crown, ${added} added)`);
+  }
+  for (let i = 0; i < T.length; i += 3) {
+    let p = [T[i], T[i + 1]];
+    if (railLines.some((l) => { for (let k = 0; k < l.length - 1; k++) if (segDist(p, l[k], l[k + 1])[0] < 5.8) return true; return false; })) { dropped++; continue; }
+    for (let it = 0; it < 3; it++) { // canopy over the road: move the trunk to just beyond the kerb
+      let worst = null;
+      for (const [A, B, hw] of segGrid.get(Math.floor(p[0] / GS) + ',' + Math.floor(p[1] / GS)) || []) { const [d, q] = segDist(p, A, B); if (d < hw + 0.6 && (!worst || hw + 0.6 - d > worst.pen)) worst = { pen: hw + 0.6 - d, d, q, hw }; }
+      if (!worst) break;
+      if (worst.hw > 9 && worst.d < worst.hw - 4) { p = null; break; } // deep inside a wide carriageway: not a trunk
+      const ux = worst.d > 0.01 ? (p[0] - worst.q[0]) / worst.d : 1, uz = worst.d > 0.01 ? (p[1] - worst.q[1]) / worst.d : 0;
+      p = [worst.q[0] + ux * (worst.hw + 0.9), worst.q[1] + uz * (worst.hw + 0.9)]; moved++;
+    }
+    if (!p) { dropped++; continue; }
+    const sv = surveyAt.get(r1(T[i]) + ',' + r1(T[i + 1]));
+    if (sv && (p[0] !== T[i] || p[1] !== T[i + 1])) surveyAt.set(r1(p[0]) + ',' + r1(p[1]), sv);
+    addPoint('trees', p[0], p[1], T[i + 2]); kept++;
+  }
+  console.log(`orthophoto trees: ${kept} (moved off roads ${moved}, dropped ${dropped}); roof colours ${roofColor.size}`);
+}
+
+// ---------- keep median planting clear of MRT piers ----------
+{
+  const piers = new Map(), cell = (x, z) => `${Math.floor(x / 8)},${Math.floor(z / 8)}`;
+  for (const c of chunks.values()) for (let i = 0; i < (c.pil?.length || 0); i += 3) { const k = cell(c.pil[i], c.pil[i + 1]); (piers.get(k) || piers.set(k, []).get(k)).push([c.pil[i], c.pil[i + 1]]); }
+  const nearPier = (x, z, r) => { const cx = Math.floor(x / 8), cz = Math.floor(z / 8); for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (const p of piers.get(`${cx + i},${cz + j}`) || []) if (Math.hypot(p[0] - x, p[1] - z) < r) return true; return false; };
+  const strip = (arr, stride, r) => { if (!arr) return arr; const o = []; for (let i = 0; i < arr.length; i += stride) if (!nearPier(arr[i], arr[i + 1], r)) o.push(...arr.slice(i, i + stride)); return o; };
+  for (const c of chunks.values()) { c.trees = strip(c.trees, 3, 3.2); c.bu = strip(c.bu, 3, 1.8); }
+}
+
+
+// ---------- tree species: surveyed trees keep their real species/size; others get one species per road or a park mix ----------
+{
+  // model kinds (src/world/props.ts): 0 broad 1 upright 2 tiered-dark 3 tiered-light 4 palm 5 swamp-cypress 6 small-flowering 7 banyan 8 臺灣欒樹
+  const KIND = {
+    黑板樹: 2, 小葉欖仁樹: 3, 欖仁: 3, 臺灣欒樹: 8, 榕樹: 7, 垂榕: 7, 雀榕: 7, 菩提樹: 7, 稜果榕: 7,
+    大王椰子: 4, 羅比親王海棗: 4, 蒲葵: 4, 黃椰子: 4, 落羽松: 5, 小葉南洋杉: 5, 肯氏南洋杉: 5, 臺灣肖楠: 5,
+    光蠟樹: 1, 桃花心木: 1, 大葉桃花心木: 1, 印度紫檀: 1, 大葉桉: 1, 檸檬桉: 1, 白千層: 1, 木棉: 1, 美人樹: 1, 杜英: 1,
+    櫻花: 6, 羊蹄甲: 6, 艷紫荊: 6, 洋紫荊: 6, 大花紫薇: 6, 梅花: 6, 桃: 6, 緬梔: 6, 風鈴木: 6, 黃金風鈴木: 6, 水黃皮: 6, 阿勃勒: 6, 鐵刀木: 6, 藍花楹: 6, 青楓: 6, 馬拉巴栗: 6,
+  };
+  const kindOf = (sp) => KIND[sp] ?? 0;
+  // per-road species mix from the survey (路段名稱 → kinds), and the overall street mix
+  const roadKinds = new Map(), streetMix = [];
+  for (const sv of survey || []) { const k = kindOf(sv.sp); streetMix.push(k); if (sv.road) (roadKinds.get(sv.road) || roadKinds.set(sv.road, []).get(sv.road)).push(k); }
+  if (!streetMix.length) streetMix.push(0, 2, 3, 8, 6, 7);
+  const hashStr = (t) => { let h = 2166136261; for (const ch of t) h = Math.imul(h ^ ch.codePointAt(0), 16777619); return h >>> 0; };
+  const roadKind = new Map(); // dominant kind per OSM road name
+  const pick = (name) => {
+    if (roadKind.has(name)) return roadKind.get(name);
+    const base = name.replace(/[一二三四五六七八九十]+段$/, '');
+    const own = roadKinds.get(name) || [...roadKinds.entries()].filter(([n]) => n.startsWith(base)).flatMap(([, v]) => v);
+    let k;
+    if (own.length) { const c = new Map(); for (const x of own) c.set(x, (c.get(x) || 0) + 1); k = [...c].sort((p, q) => q[1] - p[1])[0][0]; }
+    else k = streetMix[hashStr(base) % streetMix.length];
+    roadKind.set(name, k); return k;
+  };
+  const PARK = [0, 0, 0, 0, 0, 0, 0, 7, 7, 7, 7, 2, 2, 2, 8, 8, 8, 6, 6, 6, 1, 1, 1, 4]; // 落羽松 only where surveyed
+  const NG = 40, named = new Map();
+  for (const r of roadList) {
+    if (!r.drive || !r.name) continue;
+    for (let i = 0; i < r.pts.length - 1; i++) {
+      const A = r.pts[i], B = r.pts[i + 1];
+      for (let x = Math.floor(Math.min(A[0], B[0]) / NG) - 1; x <= Math.floor(Math.max(A[0], B[0]) / NG) + 1; x++)
+        for (let z = Math.floor(Math.min(A[1], B[1]) / NG) - 1; z <= Math.floor(Math.max(A[1], B[1]) / NG) + 1; z++) (named.get(x + ',' + z) || named.set(x + ',' + z, []).get(x + ',' + z)).push([A, B, r.width / 2 + (r.sw || 0) + 4.5, r.name]);
+    }
+  }
+  const streetOf = (x, z) => {
+    let best = null, bd = Infinity;
+    for (const [A, B, reach, name] of named.get(Math.floor(x / NG) + ',' + Math.floor(z / NG)) || []) {
+      const dx = B[0] - A[0], dz = B[1] - A[1], l2 = dx * dx + dz * dz || 1, t = Math.max(0, Math.min(1, ((x - A[0]) * dx + (z - A[1]) * dz) / l2));
+      const d = Math.hypot(x - A[0] - dx * t, z - A[1] - dz * t);
+      if (d < reach && d < bd) { bd = d; best = name; }
+    }
+    return best;
+  };
+  const kinds = new Array(9).fill(0); let real = 0;
+  for (const c of chunks.values()) {
+    if (!c.trees?.length) continue;
+    c.tk = [];
+    for (let i = 0; i < c.trees.length; i += 3) {
+      const x = c.trees[i], z = c.trees[i + 1], sv = surveyAt.get(x + ',' + z);
+      let k;
+      if (sv) { k = kindOf(sv.sp); real++; if (sv.h > 0) c.trees[i + 2] = r2(Math.max(0.45, Math.min(1.5, sv.h / 9.5))); }
+      else {
+        const name = streetOf(x, z), R = rng((Math.round(x * 10) * 73856093) ^ (Math.round(z * 10) * 19349663));
+        k = name ? (R() < 0.85 ? pick(name) : streetMix[Math.floor(R() * streetMix.length)]) : PARK[Math.floor(R() * PARK.length)];
+      }
+      c.tk.push(k); kinds[k]++;
+    }
+  }
+  console.log(`tree species: ${real} surveyed, kinds ${kinds.join('/')} (broad/upright/黑板樹/小葉欖仁/palm/落羽松/flowering/榕樹/欒樹)`);
+}
+
 // ---------- spawn + cars ----------
 const shizheng = roadList.filter((r) => r.name === '市政路');
 let best = null;
@@ -776,37 +891,6 @@ for (const t of [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6, 8, -8, 10, -10]) {
 const spawn = { x: r1(mid[0] + dx * so + nx * edge), z: r1(mid[1] + dz * so + nz * edge), heading: r2(Math.atan2(-nx, -nz)) };
 const cars = [-9, 3, 15].map((s, i) => ({ x: r1(mid[0] + dx * s - nx * (best.r.width / 2 - 2.2)), z: r1(mid[1] + dz * s - nz * (best.r.width / 2 - 2.2)), heading: r2(Math.atan2(-dx, -dz)), color: i }));
 
-// ---------- real trees from the orthophoto: off the viaduct, trunks pushed out of carriageways ----------
-if (ortho) {
-  const segDist = (p, A, B) => { const dx = B[0] - A[0], dz = B[1] - A[1], l2 = dx * dx + dz * dz || 1, t = Math.max(0, Math.min(1, ((p[0] - A[0]) * dx + (p[1] - A[1]) * dz) / l2)); const q = [A[0] + dx * t, A[1] + dz * t]; return [Math.hypot(p[0] - q[0], p[1] - q[1]), q]; };
-  let moved = 0, dropped = 0, kept = 0;
-  const T = ortho.trees;
-  for (let i = 0; i < T.length; i += 3) {
-    let p = [T[i], T[i + 1]];
-    if (railLines.some((l) => { for (let k = 0; k < l.length - 1; k++) if (segDist(p, l[k], l[k + 1])[0] < 5.8) return true; return false; })) { dropped++; continue; }
-    for (let it = 0; it < 3; it++) { // canopy over the road: move the trunk to just beyond the kerb
-      let worst = null;
-      for (const [A, B, hw] of segGrid.get(Math.floor(p[0] / GS) + ',' + Math.floor(p[1] / GS)) || []) { const [d, q] = segDist(p, A, B); if (d < hw + 0.6 && (!worst || hw + 0.6 - d > worst.pen)) worst = { pen: hw + 0.6 - d, d, q, hw }; }
-      if (!worst) break;
-      if (worst.hw > 9 && worst.d < worst.hw - 4) { p = null; break; } // deep inside a wide carriageway: not a trunk
-      const ux = worst.d > 0.01 ? (p[0] - worst.q[0]) / worst.d : 1, uz = worst.d > 0.01 ? (p[1] - worst.q[1]) / worst.d : 0;
-      p = [worst.q[0] + ux * (worst.hw + 0.9), worst.q[1] + uz * (worst.hw + 0.9)]; moved++;
-    }
-    if (!p) { dropped++; continue; }
-    addPoint('trees', p[0], p[1], T[i + 2]); kept++;
-  }
-  console.log(`orthophoto trees: ${kept} (moved off roads ${moved}, dropped ${dropped}); roof colours ${roofColor.size}`);
-}
-
-// ---------- keep median planting clear of MRT piers ----------
-{
-  const piers = new Map(), cell = (x, z) => `${Math.floor(x / 8)},${Math.floor(z / 8)}`;
-  for (const c of chunks.values()) for (let i = 0; i < (c.pil?.length || 0); i += 3) { const k = cell(c.pil[i], c.pil[i + 1]); (piers.get(k) || piers.set(k, []).get(k)).push([c.pil[i], c.pil[i + 1]]); }
-  const nearPier = (x, z, r) => { const cx = Math.floor(x / 8), cz = Math.floor(z / 8); for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (const p of piers.get(`${cx + i},${cz + j}`) || []) if (Math.hypot(p[0] - x, p[1] - z) < r) return true; return false; };
-  const strip = (arr, stride, r) => { if (!arr) return arr; const o = []; for (let i = 0; i < arr.length; i += stride) if (!nearPier(arr[i], arr[i + 1], r)) o.push(...arr.slice(i, i + stride)); return o; };
-  for (const c of chunks.values()) { c.trees = strip(c.trees, 3, 3.2); c.bu = strip(c.bu, 3, 1.8); }
-}
-
 // ---------- write ----------
 rmSync(OUT, { recursive: true, force: true });
 mkdirSync(`${OUT}/chunks`, { recursive: true });
@@ -829,7 +913,8 @@ const manifest = {
     + (gov ? `建物輪廓與樓層：${gov.source.publisher}「${gov.source.name}」，依${gov.source.license}。` : '')
     + '建築外觀細節為程序化生成，非精確實景。',
   sources: [...(gov ? [{ name: gov.source.name, publisher: gov.source.publisher, url: gov.source.dataset, license: gov.source.license }] : []),
-    ...(ortho ? [{ name: ortho.source.name + '（屋頂顏色、樹木位置取樣）', publisher: ortho.source.publisher, url: ortho.source.url, license: ortho.source.license }] : [])],
+    ...(ortho ? [{ name: ortho.source.name + '（屋頂顏色、樹木位置取樣）', publisher: ortho.source.publisher, url: ortho.source.url, license: ortho.source.license }] : []),
+    ...(treeSrc ? [{ name: treeSrc.source.name + '（行道樹樹種、樹高）', publisher: treeSrc.source.publisher, url: treeSrc.source.dataset, license: treeSrc.source.license }] : [])],
 };
 writeFileSync(`${OUT}/manifest.json`, JSON.stringify(manifest, null, 1));
 console.log(stats, 'chunks', list.length, 'spawn', spawn);

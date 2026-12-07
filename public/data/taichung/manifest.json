@@ -1611,8 +1611,8 @@
   "9_9"
  ],
  "spawn": {
-  "x": -40.9,
-  "z": 112.2,
+  "x": -42.6,
+  "z": 111.2,
   "heading": -0.53
  },
  "cars": [
@@ -1642,7 +1642,7 @@
   "inferredBuildings": 0,
   "areas": 2002,
   "lamps": 23438,
-  "trees": 39559,
+  "trees": 40883,
   "scooters": 52230,
   "trafficLights": 1704,
   "crosswalks": 4912,
@@ -1650,7 +1650,7 @@
   "hedgeSegments": 28722,
   "shrubs": 40822
  },
- "builtAt": "2026-12-05",
+ "builtAt": "2026-12-07",
  "attribution": "地圖資料 © OpenStreetMap contributors，依 ODbL 授權 (openstreetmap.org/copyright)。建物輪廓與樓層：臺中市政府「臺中市114年建物成果資料」，依政府資料開放授權條款－第1版 (Open Government Data License, version 1.0)。建築外觀細節為程序化生成，非精確實景。",
  "sources": [
   {
@@ -1664,6 +1664,12 @@
    "publisher": "內政部國土測繪中心",
    "url": "https://maps.nlsc.gov.tw/",
    "license": "政府資料開放授權條款－第1版"
+  },
+  {
+   "name": "臺中市主要道路喬木植栽（行道樹樹種、樹高）",
+   "publisher": "臺中市政府建設局",
+   "url": "https://data.gov.tw/dataset/108167",
+   "license": "政府資料開放授權條款－第1版 (Open Government Data License, version 1.0)"
   }
  ]
 }

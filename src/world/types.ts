@@ -12,6 +12,7 @@ export interface ChunkData {
   tl?: number[]; // [x, z, ang, armLen]
   lamps?: number[]; // [x, z, ang]
   trees?: number[]; // [x, z, scale]
+  tk?: number[]; // tree model kind per tree (see props.ts TREE_KINDS)
   sc?: number[]; // [x, z, ang, colorIdx]
   bs?: number[]; // [x, z, ang]
   rail?: { w: number; p: number[] }[];

@@ -110,32 +110,39 @@ const GF = 3.6;
 // individual models
 // ---------------------------------------------------------------------------------------------
 
-/** 臺中國家歌劇院 (Toyo Ito): white box pierced by curved "sound cave" openings, roof garden. */
-function opera(d: BuildingData, ring: Ring, ctx: BuildCtx) {
-  const h = d.h, white = C('#f3f2ee'), glass = C('#5b6a74'), deep = C('#3a454d');
-  solid(ctx, ring, 0, h, 'plain', white, C('#e4e2dc'));
-  band(ctx, ring, h, h + 1.2, white, 0);
-  ctx.b.plain.polygon(offsetRing(ring, -7), h + 0.06, C('#7c9f58'));
-  const g = ctx.b.plain;
-  for (const e of edges(ring)) {
-    if (e.L < 15) continue;
-    const n = Math.max(1, Math.round(e.L / 19)), bay = e.L / n;
-    for (let k = 0; k < n; k++) {
-      const tc = (k + 0.5) * bay;
-      // lower tier: tall arch, flaring at the foot
-      const lw = bay * 0.36, top = h * 0.47, lower: number[][] = [];
-      for (let i = 0; i <= 10; i++) { const a = Math.PI * (i / 10); lower.push([tc + Math.cos(a) * lw, top - lw * 0.55 + Math.sin(a) * lw * 0.55]); }
-      lower.push([tc - lw * 1.12, 0], [tc + lw * 1.12, 0]);
-      panel(g, e, lower, 0.06, glass);
-      // upper tier: lens-shaped openings, staggered half a bay
-      const uc = k === 0 && n > 1 ? tc + bay / 2 : tc - (n > 1 ? bay / 2 : 0); if (uc < bay * 0.4 || uc > e.L - bay * 0.4) continue;
-      const y0 = h * 0.55, y1 = h - 3, ym = (y0 + y1) / 2, ry = (y1 - y0) / 2, rx = bay * 0.3, lens: number[][] = [];
-      for (let i = 0; i < 14; i++) { const a = (i / 14) * Math.PI * 2; lens.push([uc + Math.cos(a) * rx * (1 - 0.25 * Math.abs(Math.sin(a))), ym + Math.sin(a) * ry]); }
-      panel(g, e, lens, 0.06, glass);
-      panel(g, e, lens.map((p) => [uc + (p[0] - uc) * 0.55, ym + (p[1] - ym) * 0.7]), 0.1, deep);
-    }
+/** Vertical strip on an edge whose half-width varies with height: (t centre, ys[i], ws[i]) -> stacked quads. */
+function ladder(g: GeoBuilder, e: Edge, tc: number, ys: number[], ws: number[], off: number, color: THREE.Color) {
+  for (let i = 0; i < ys.length - 1; i++) {
+    const t = (w: number) => [Math.max(0, tc - w), Math.min(e.L, tc + w)];
+    const [a0, b0] = t(ws[i]), [a1, b1] = t(ws[i + 1]);
+    if (b0 - a0 < 0.05 && b1 - a1 < 0.05) continue;
+    panel(g, e, [[a0, ys[i]], [b0, ys[i]], [b1, ys[i + 1]], [a1, ys[i + 1]]], off, color);
   }
-  nameSigns(ctx, d, ring, '臺中國家歌劇院', ['#f3f2ee', '#333333'], 6, 26);
+}
+
+/** 臺中國家歌劇院 (Toyo Ito): glass box held by white curved "catenoid" shells that flare into the roof and the ground. */
+function opera(d: BuildingData, ring: Ring, ctx: BuildCtx) {
+  const h = d.h, white = C('#f6f6f2'), shade = C('#e3e3de');
+  walls(ctx, ring, 0, h, () => ({ bucket: 'glass', color: C('#9cc0c8'), uv: 'facade', vBase: 0 }));
+  roof(ctx, ring, h, C('#e6e4dd'));
+  ctx.b.plain.polygon(offsetRing(ring, -6), h + 0.06, C('#86a564')); // roof garden
+  // flared white roof edge
+  const lip = offsetRing(ring, 1.6);
+  walls(ctx, lip, h - 0.4, h + 0.8, () => ({ bucket: 'plain', color: white, uv: 'none' }), false);
+  ctx.b.plain.polygon(lip, h + 0.8, white); ctx.b.plain.polygon(lip, h - 0.4, shade, false);
+  const g = ctx.b.plain, N = 14, ys = Array.from({ length: N + 1 }, (_, i) => (i / N) * h);
+  for (const e of edges(ring)) {
+    if (e.L < 12) continue;
+    const n = Math.max(1, Math.round(e.L / 26)), bay = e.L / n;
+    // two tiers of openings: shells are wide at the ground, at mid-height and under the roof, narrow in between
+    const ym = h * 0.48;
+    const wAt = (y: number) => { const u = y < ym ? (ym - y) / ym : (y - ym) / (h - ym); const v = y < ym ? 1 - u : u; return Math.max(1.4, bay * 0.5 * Math.pow(Math.abs(2 * (y < ym ? y / ym : (y - ym) / (h - ym)) - 1), 3)) * (0.9 + 0.1 * v); };
+    for (let k = 0; k <= n; k++) ladder(g, e, k * bay, ys, ys.map(wAt), 0.12, white);
+    panel(g, e, [[0, 0], [e.L, 0], [e.L, 0.9], [0, 0.9]], 0.13, white);
+    panel(g, e, [[0, ym - 1.2], [e.L, ym - 1.2], [e.L, ym + 1.2], [0, ym + 1.2]], 0.13, white);
+    panel(g, e, [[0, h - 2.2], [e.L, h - 2.2], [e.L, h], [0, h]], 0.13, white);
+  }
+  nameSigns(ctx, d, ring, '臺中國家歌劇院', ['#f6f6f2', '#333333'], 6, 24);
 }
 
 /** 臺中市政府 臺灣大道市政大樓: long white-grid slab, two wings and a central glass gateway under a bridge. */
@@ -235,7 +242,7 @@ function temple(d: BuildingData, ring: Ring, ctx: BuildCtx) {
   walls(ctx, ring, 0.6, wh, () => ({ bucket: 'plain', color: C('#b23a2e'), uv: 'none' }));
   if (!small) for (const e of edges(ring)) { if (e.L < 4) continue; const n = Math.round(e.L / 3); for (let k = 0; k <= n; k++) { const t = (k / n) * e.L; post(ctx, e.A[0] + e.u[0] * t + e.o[0] * 0.5, e.A[1] + e.u[1] * t + e.o[1] * 0.5, 0.25, 0.6, wh, C('#9e2a22')); } }
   roof(ctx, ring, wh, C('#8a4a2a'));
-  const tile = C('#d0702e'), tileU = C('#7b3b22'), ridge = C('#e6c15a'), g = ctx.b.plain;
+  const tile = C('#8f3d2a'), tileU = C('#5e2a1f'), ridge = C('#e3b04b'), g = ctx.b.plain;
   const hipRoof = (y: number, ex: number, rise: number, inset: number) => {
     const hu = o.hu + ex, hv = o.hv + ex, r = Math.max(0.5, hu - hv * inset);
     const P = (s: number, t: number, yy: number): V3 => { const p = o.at(s, t); return [p[0], yy, p[1]]; };
@@ -320,7 +327,7 @@ const BUILDERS: Record<string, Builder> = {
   opera, cityhall, temple, tent, mrt, greenhouse,
   council: (d, r, c) => tower(d, r, c, { bucket: 'ribbon', wall: '#eceae4', fin: '#f7f6f2', finStep: 2.6, crown: 'glass', signText: '臺中市議會', signC: ['#eceae4', '#1f3a68'] }),
   lin: (d, r, c) => tower(d, r, c, { bucket: 'glass', wall: '#7f97a8', fin: '#eef0f0', finStep: 4.5, crown: 'frame', base: '#5f6a72', signText: '林酒店', signC: ['#2b2f33', '#d9b36c'] }),
-  baohui: (d, r, c) => tower(d, r, c, { bucket: 'stone', wall: '#ebe6da', base: '#b9ac96', stripe: '#d4cbb9', every: 5, crown: 'frame', roofC: '#bdb6aa' }),
+  baohui: (d, r, c) => tower(d, r, c, { bucket: 'glass', wall: '#93a7b5', fin: '#d7dde0', finStep: 3.2, crown: 'frame', base: '#5c656c', roofC: '#8e979c' }),
   intercon: (d, r, c) => tower(d, r, c, { bucket: 'glass', wall: '#a7bccb', fin: '#d9dee2', finStep: 3.5, crown: 'slope', signText: '洲際酒店', signC: ['#20262c', '#d7c39a'] }),
   splendor: (d, r, c) => d.h > 50 ? tower(d, r, c, { bucket: 'glass', wall: '#8fa6b6', stripe: '#d8dcdf', every: 3, crown: 'spire', base: '#b7b2a8' }) : styled(d, r, c, 'stone', '#d8d2c6', '#a7a49e'),
   evergreen: (d, r, c) => d.h > 30 ? tower(d, r, c, { bucket: 'stone', wall: '#c9b9a2', base: '#8b6e55', crown: 'frame', signText: '長榮桂冠酒店', signC: ['#1f5b3a', '#ffffff'] }) : styled(d, r, c, 'stone', '#c9b9a2', '#a39b90'),
@@ -331,8 +338,8 @@ const BUILDERS: Record<string, Builder> = {
   ikea: (d, r, c) => store(d, r, c, { wall: '#0a5aa6', text: 'IKEA', signC: ['#ffda1a', '#0a5aa6'], bands: [[-3.2, -0.6, '#ffda1a']], roofC: '#8f9496' }),
   carrefour: (d, r, c) => d.h < GF + 1 ? styled(d, r, c, 'plain', '#efefec', '#a2a4a3') : store(d, r, c, { wall: '#efefec', text: '家樂福', signC: ['#ffffff', '#1e4fa1'], bands: [[-3, -2, '#1e4fa1'], [-2, -1.2, '#e2001a']] }),
   cmp: (d, r, c) => { // vertical garden facade: planter ledges on every floor
-    styled(d, r, c, 'apt', '#86b464', '#7d9a5e');
-    for (let y = GF + 3.3; y < d.h - 1; y += 3.3) band(c, r, y - 0.55, y, C('#3f6e2e'), 0.35);
+    styled(d, r, c, 'apt', '#7a807b', '#7d9a5e'); // dark grey planter grid with greenery spilling over every ledge
+    for (let y = GF + 3.3; y < d.h - 1; y += 3.3) band(c, r, y - 1.1, y, C('#4f7f3a'), 0.4);
     nameSigns(c, d, r, '勤美誠品', ['#f4f1e8', '#2f5f2a'], GF + 7, 16);
   },
   ntmofa: (d, r, c) => styled(d, r, c, 'stone', '#c99d86', '#b5a99c', ['#c99d86', '#ffffff']),
@@ -340,10 +347,10 @@ const BUILDERS: Record<string, Builder> = {
   nmns: (d, r, c) => styled(d, r, c, 'stone', '#9c6f58', '#8f8a80', ['#9c6f58', '#f4e9c8']),
 };
 const FAR: Record<string, [string, string]> = {
-  opera: ['#f3f2ee', '#7c9f58'], cityhall: ['#eef0ef', '#cfd2d2'], council: ['#eceae4', '#bcd2de'], lin: ['#7f97a8', '#a9aba8'], baohui: ['#ebe6da', '#bdb6aa'], intercon: ['#a7bccb', '#c6d8e2'],
+  opera: ['#c9dde0', '#86a564'], cityhall: ['#eef0ef', '#cfd2d2'], council: ['#eceae4', '#bcd2de'], lin: ['#7f97a8', '#a9aba8'], baohui: ['#93a7b5', '#8e979c'], intercon: ['#a7bccb', '#c6d8e2'],
   splendor: ['#8fa6b6', '#a9aba8'], evergreen: ['#c9b9a2', '#a39b90'], sogo: ['#eeeee8', '#9fa19e'], shinkong: ['#ece4d4', '#9fa19e'], topcity: ['#cfd4d8', '#9fa19e'], tiger: ['#3a3f45', '#9fa19e'],
-  ikea: ['#0a5aa6', '#8f9496'], carrefour: ['#efefec', '#a2a4a3'], cmp: ['#5f8f45', '#7d9a5e'], ntmofa: ['#c99d86', '#b5a99c'], dadun: ['#b9826a', '#a69a8c'], nmns: ['#9c6f58', '#8f8a80'],
-  temple: ['#b23a2e', '#d0702e'], greenhouse: ['#b9d6d9', '#b9d6d9'], mrt: ['#d3dee4', '#e3e6e8'],
+  ikea: ['#0a5aa6', '#8f9496'], carrefour: ['#efefec', '#a2a4a3'], cmp: ['#66775f', '#7d9a5e'], ntmofa: ['#c99d86', '#b5a99c'], dadun: ['#b9826a', '#a69a8c'], nmns: ['#9c6f58', '#8f8a80'],
+  temple: ['#b23a2e', '#8f3d2a'], greenhouse: ['#b9d6d9', '#b9d6d9'], mrt: ['#d3dee4', '#e3e6e8'],
 };
 
 /** Near LOD landmark model; returns false when `d` is not a (known) landmark. */

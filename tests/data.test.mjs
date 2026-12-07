@@ -7,7 +7,7 @@ const m = JSON.parse(readFileSync(`${dir}/manifest.json`, 'utf8'));
 ok(m.chunks.length > 0 && m.chunkSize > 0, `manifest has ${m.chunks.length} chunks`);
 ok(/OpenStreetMap/.test(m.attribution), 'manifest carries OSM attribution');
 let roads = 0, blds = 0, bad = 0, names = new Set(), real = 0, roofs = 0;
-const lms = new Map();
+const lms = new Map(); let tkOk = 0, tkTotal = 0; const kinds = new Set();
 const H = m.halfSize, CS = m.chunkSize;
 for (const k of m.chunks) {
   ok.silent = true;
@@ -23,6 +23,7 @@ for (const k of m.chunks) {
     if (b.lm) lms.set(b.lm, (lms.get(b.lm) || 0) + 1);
     if (!(b.h > 0) || b.p.length < 6 || b.p.some((v) => !Number.isFinite(v))) bad++;
   }
+  if (c.trees?.length) { tkTotal++; if (c.tk?.length === c.trees.length / 3) tkOk++; for (const k of c.tk || []) kinds.add(k); }
 }
 ok(bad === 0, `all geometry finite and clipped to its chunk (bad=${bad})`);
 ok(roads > 100, `roads: ${roads}`);
@@ -34,5 +35,7 @@ ok(roofs > blds * 0.8, `roof colours from the orthophoto on ${roofs}/${blds} bui
 ok(m.stats.trees > 20000 && m.sources?.some((x) => x.publisher === '內政部國土測繪中心'), `orthophoto tree positions (${m.stats.trees}) + NLSC source recorded`);
 for (const k of ['opera', 'cityhall', 'council', 'shinkong', 'topcity', 'sogo', 'temple', 'nmns', 'ntmofa', 'tent', 'ikea']) ok(lms.has(k), `landmark present: ${k}`);
 ok(lms.size >= 20 && (lms.get('mrt') || 0) >= 7, `${lms.size} landmark models, ${lms.get('mrt') || 0} MRT station parts`);
+ok(tkOk === tkTotal && kinds.size >= 8, `tree species model per tree in every chunk (${tkOk}/${tkTotal}), ${kinds.size} kinds`);
+ok(m.sources?.some((x) => x.name.includes('喬木植栽')), 'surveyed street-tree source recorded');
 ok(Math.abs(m.spawn.x) < H && Math.abs(m.spawn.z) < H, 'spawn inside region');
 process.exit(fails ? 1 : 0);
