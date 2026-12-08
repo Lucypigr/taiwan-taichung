@@ -51,6 +51,8 @@ ok(await page.locator('#bF').isVisible(), 'enter-car button appears near a car')
 await page.screenshot({ path: `${out}/m1-near-car.png` });
 await tapEl('#bF'); await sleep(300);
 ok((await state()).driving, 'entered car via button');
+// the parked car can sit right behind a queue at the junction ahead: clear NPC vehicles nearby so the test measures the stick, not traffic
+await page.evaluate(() => { const t = window.__game.traffic, c = window.__game.cars[0].position; t.agents = t.agents.filter((a) => a.kind === 2 || Math.hypot(a.x - c.x, a.z - c.z) > 40); });
 let topSpeed = 0;
 await drag(vp.width * 0.2, vp.height * 0.7, 0, -80, 0, 6, async () => { for (let k = 0; k < 6; k++) { await sleep(500); const q = await state(); topSpeed = Math.max(topSpeed, Math.abs(q.speed)); if (process.env.DBG) console.log("DBG", JSON.stringify(q), JSON.stringify(await page.evaluate(() => window.__game.input.stick))); } });
 ok(topSpeed > 5, `drove with joystick (${(topSpeed * 3.6).toFixed(0)} km/h)`);
