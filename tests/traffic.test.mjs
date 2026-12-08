@@ -130,8 +130,8 @@ for (let i = 0; i < 30 * 300 && !(caught && officer); i++) {
   if (!pol) pol = t.agents.find((a) => a.police && a.chase);
   chased ||= t.stats.chases > 0; caught ||= t.stats.caught > 0; officer ||= t.agents.some((a) => a.officer);
   if (i % 30 === 0 && pol) focus.set(pol.x, 0, pol.z); // follow the chase like a player would
-  if (!t.agents.some((a) => a.reckless || (a.police && a.chase)) && t.recklessT > 5 && !caught) { t.recklessT = 0; pol = null; }
+  if (!t.agents.some((a) => a.reckless || (a.police && a.chase) || a.officer) && t.recklessT > 5 && !officer) { t.recklessT = 0; pol = null; } // a chase can also end in a crash: try again
 }
-ok(chased && caught && officer, `reckless driver → police chase → pulled over → officer walks up (${t.stats.reckless} reckless drivers, ${t.stats.chases} chases, ${t.stats.redRuns} red-light runs, ${t.stats.caught} caught)`);
+ok(chased && caught && officer, `reckless driver → police chase → pulled over → officer walks up (${t.stats.reckless} reckless drivers, ${t.stats.crashes} crashes, ${t.stats.chases} chases, ${t.stats.redRuns} red-light runs, ${t.stats.caught} caught)`);
 await server.close();
 process.exit(fails ? 1 : 0);

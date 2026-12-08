@@ -243,7 +243,13 @@ export class Traffic {
   private laneFree(a: Agent, lane: number) {
     const off = this.laneOff(a.e, { ...a, lane }, a.dir);
     if (Math.abs(off - a.off) < 0.5) return false;
-    return !this.agents.some((b) => b !== a && b.kind !== Kind.Ped && !b.conn && b.e === a.e && b.dir === a.dir && Math.abs(b.s - a.s) < 9 && Math.abs(b.off - off) < 1.8);
+    return !this.agents.some((b) => b !== a && b.kind !== Kind.Ped && !b.conn && b.e === a.e && b.dir === a.dir && Math.abs(b.s - a.s) < 9 + Math.abs(a.v - b.v) * 1.5 && Math.abs(b.off - off) < 1.8);
+  }
+  /** No oncoming vehicle on this stretch for the next ~45 m (before pulling out to pass). */
+  private oncomingClear(a: Agent) {
+    if (a.e.f & F_ONEWAY) return true;
+    return !this.agents.some((b) => b.kind !== Kind.Ped && b.tx * a.tx + b.tz * a.tz < -0.5 && Math.abs(b.x - a.x) < 50 && Math.abs(b.z - a.z) < 50 &&
+      (b.x - a.x) * a.tx + (b.z - a.z) * a.tz > -3 && (b.x - a.x) * a.tx + (b.z - a.z) * a.tz < 45 && Math.abs((b.x - a.x) * a.tz - (b.z - a.z) * a.tx) < 7);
   }
   private multiLane(a: Agent) { return a.kind === Kind.Car && (a.e.f & F_ONEWAY ? a.e.w > 6 : a.e.w / 2 - (a.e.f & F_PARKING ? 2 : 0.3) > 4.6); }
 
@@ -732,14 +738,15 @@ export class Traffic {
     }
     // ---- speed (car following with a time headway; reckless drivers tailgate) ----
     const headway = a.reckless || chasing ? 0.6 : 1.4, margin = a.reckless || chasing ? 0.8 : 1.5;
-    const want = Math.min(vmax, Math.max(0, (gap - margin) / headway));
+    const room = Math.max(0, gap - margin), want = Math.min(vmax, room / headway, Math.sqrt(2 * 6 * room)); // and never faster than it can stop in the gap
     a.v = want > a.v ? Math.min(want, a.v + (a.reckless || chasing ? 4 : 2.6) * dt) : Math.max(want, a.v - (a.pulled > 0 ? 3 : 8) * dt);
     if (gap < 0.6) a.v = 0;
     a.committed = !a.conn && !onRed && !yieldJ && a.toLine < (a.v * a.v) / 14 + 0.5;
     a.sig = onRed || yieldJ || (!!leader && leader.sig && gap < 12);
     a.wait = a.v < 0.2 && !a.sig && a.pulled <= 0 && !(chasing && a.chase!.pulled > 0) ? a.wait + dt : 0;
-    if (!a.conn && a.wait > 4 && a.wait - dt <= 4) { // something parked in the lane: change lane, otherwise swerve left past it
-      if (this.multiLane(a)) a.lane = (a.lane + 0.5) % 1; else a.nudge = a.kind === Kind.Car ? -2.4 : -1.6;
+    if (!a.conn && a.wait > 4 && a.nudge === 0) { // something parked in the lane: change lane, otherwise swerve left past it once the other lane is clear
+      if (this.multiLane(a)) { if (a.wait - dt <= 4) a.lane = (a.lane + 0.5) % 1; }
+      else if (this.oncomingClear(a)) a.nudge = a.kind === Kind.Car ? -2.4 : -1.6;
     }
     if (a.wait > 20) { a.ghost = 3; a.wait = 0; } // last resort against a jam nobody can resolve
     // ...including circular waits where everyone is yielding to someone else (red lights are at most ~31 s)
@@ -747,7 +754,7 @@ export class Traffic {
     if (a.stuck > 45) { a.ghost = 3; a.stuck = 0; }
     if (a.reckless) { // weave between lanes
       a.badT += dt;
-      if ((a.weaveT -= dt) <= 0) { a.weaveT = 1.8 + rand() * 2; if (this.multiLane(a)) a.lane = rand(); }
+      if ((a.weaveT -= dt) <= 0) { a.weaveT = 1.8 + rand() * 2; const l = rand(); if (this.multiLane(a) && this.laneFree(a, l)) a.lane = l; } // cuts in, but into a gap
       if (a.badT > 20) a.badT = this.startChase(a) ? -999 : 12;
     }
     if (chasing && a.chase!.pulled <= 0) { // stuck behind traffic: overtake on the other side of the road with the siren on
