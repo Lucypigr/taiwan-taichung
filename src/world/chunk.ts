@@ -27,6 +27,23 @@ const DRIVE = new Set(Object.keys(RANK).concat(['primary_link', 'secondary_link'
 
 export interface PointCollider { x: number; z: number; r: number; h: number }
 
+type P3 = [number, number, number];
+/** Road viaduct pieces (ChunkData.vd: [x1, z1, h1, x2, z2, h2, width]): deck slab, parapets and edge lines. */
+function deckPieces(vd: number[], out: (q: [P3, P3, P3, P3], part: 'top' | 'side' | 'under' | 'wall' | 'line') => void) {
+  for (let i = 0; i < vd.length; i += 7) {
+    const [ax, az, ha, bx, bz, hb, w] = vd.slice(i, i + 7);
+    const L = Math.hypot(bx - ax, bz - az) || 1, ux = (bx - ax) / L, uz = (bz - az) / L, nx = -uz, nz = ux, e = 0.3, hw = w / 2;
+    const A = [ax - ux * e, az - uz * e], B = [bx + ux * e, bz + uz * e];
+    const P = (p: number[], off: number, y: number): P3 => [p[0] + nx * off, y, p[1] + nz * off];
+    const ta = Math.min(1.1, ha), tb = Math.min(1.1, hb); // slab thickness (down to the ground at a ramp foot)
+    out([P(A, -hw, ha), P(B, -hw, hb), P(B, hw, hb), P(A, hw, ha)], 'top');
+    out([P(A, -hw, ha - ta), P(A, hw, ha - ta), P(B, hw, hb - tb), P(B, -hw, hb - tb)], 'under');
+    for (const off of [-hw, hw]) out([P(A, off, ha - ta), P(B, off, hb - tb), P(B, off, hb), P(A, off, ha)], 'side');
+    for (const off of [-(hw - 0.15), hw - 0.15]) out([P(A, off, ha), P(B, off, hb), P(B, off, hb + 0.9), P(A, off, ha + 0.9)], 'wall');
+    for (const off of [-(hw - 0.7), hw - 0.7]) out([P(A, off - 0.08, ha + 0.03), P(B, off - 0.08, hb + 0.03), P(B, off + 0.08, hb + 0.03), P(A, off + 0.08, ha + 0.03)], 'line');
+  }
+}
+
 export class Chunk {
   base = new THREE.Group();
   detail: THREE.Group | null = null;
@@ -96,6 +113,18 @@ export class Chunk {
       for (const sd of [-1, 1]) { v.wallAlong(r.p, sd * r.w / 2, 11.2, 13.6, C.barrier); vu.wallAlong(r.p, sd * (r.w / 2 - 0.6), 10.0, 11.2, C.viaductUnder); }
       v.band(r.p, -r.w / 2, -r.w / 2 + 0.01, 11.2, C.viaduct);
     }
+    // elevated expressways, flyovers and ramps: concrete deck on piers
+    if (d.vd) deckPieces(d.vd, (q, part) => {
+      const c = part === 'top' ? C.asphalt : part === 'line' ? C.white : part === 'under' ? C.viaductUnder : part === 'wall' ? C.barrier : C.viaduct;
+      const up: P3 | undefined = part === 'top' || part === 'line' ? [0, 1, 0] : part === 'under' ? [0, -1, 0] : undefined;
+      (part === 'under' ? vu : v).quad(q[0], q[1], q[2], q[3], c, up);
+    });
+    for (let i = 0; i < (d.vp?.length ?? 0); i += 5) {
+      const [x, z, h, a, w] = d.vp!.slice(i, i + 5), top = h - 1.1;
+      v.box(x, top / 2, z, 0.85, top / 2, 0.85, a, C.viaduct); // column
+      v.box(x, top - 0.4, z, Math.min(w * 0.38, 7), 0.4, 0.9, a, C.viaduct); // cap beam across the deck
+      this.colPoints.push({ x, z, r: 1.0, h: top });
+    }
     const groundMesh = this.mesh(g, M.ground, this.base);
     if (groundMesh) groundMesh.castShadow = false;
     this.mesh(w, M.water, this.base);
@@ -117,6 +146,10 @@ export class Chunk {
     const grp = new THREE.Group(); grp.name = `detail-${this.key}`;
     const b = { plain: new GeoBuilder(), apt: new GeoBuilder(), th: new GeoBuilder(), glass: new GeoBuilder(), ribbon: new GeoBuilder(), stone: new GeoBuilder(), shop: new GeoBuilder(), sign: new GeoBuilder() } as Record<Bucket, GeoBuilder>;
     const ctx: BuildCtx = { b, atlas: new SignAtlas(), ac: [], tanks: [], col: { v: [], i: [] } };
+    if (d.vd) deckPieces(d.vd, (q, part) => { // drivable deck and parapets
+      if (part !== 'top' && part !== 'wall') return;
+      const n = ctx.col.v.length / 3; for (const p of q) ctx.col.v.push(p[0], p[1], p[2]); ctx.col.i.push(n, n + 1, n + 2, n, n + 2, n + 3);
+    });
     const blds = d.bld ?? [];
     const done = new Set<typeof blds[number]>();
     for (const bd of blds) if (bd.lm && buildLandmark(bd, ctx)) done.add(bd); // landmarks first so they always get sign atlas slots
@@ -163,7 +196,7 @@ export class Chunk {
     add(instanced('tlPole', d.tl, 7, P, (o, r) => { o.position.set(r[0], 0, r[1]); o.rotation.y = r[2]; }));
     add(instanced('tlArm', d.tl, 7, P, (o, r) => { o.position.set(r[0], 0, r[1]); o.rotation.y = r[2]; o.scale.set(r[3], 1, 1); }));
     add(instanced('tlHead', d.tl, 7, P, (o, r) => {
-      const a = r[2]; o.position.set(r[0] - Math.cos(a) * r[3] * 0.8, 5.55, r[1] + Math.sin(a) * r[3] * 0.8); o.rotation.y = a;
+      const a = r[2]; o.position.set(r[0] + Math.cos(a) * r[3] * 0.8, 5.55, r[1] - Math.sin(a) * r[3] * 0.8); o.rotation.y = a;
     }));
     // the lit lamp of each signal head, switched by updateLights() from the shared signal clock
     const tl = d.tl ?? [];
@@ -202,7 +235,7 @@ export class Chunk {
       const r = tl.slice(i * 7, i * 7 + 7), st = signalState(r[4], r[5], r[6]);
       if (st === L.state[i]) continue;
       L.state[i] = st; dirty = true;
-      const a = r[2], hx = r[0] - Math.cos(a) * r[3] * 0.8, hz = r[1] + Math.sin(a) * r[3] * 0.8, lx = [0.38, 0, -0.38][st];
+      const a = r[2], hx = r[0] + Math.cos(a) * r[3] * 0.8, hz = r[1] - Math.sin(a) * r[3] * 0.8, lx = [0.38, 0, -0.38][st];
       _lo.position.set(hx + lx * Math.cos(a) - 0.175 * Math.sin(a), 5.55, hz - lx * Math.sin(a) - 0.175 * Math.cos(a)); _lo.rotation.set(0, a, 0); _lo.updateMatrix();
       L.mesh.setMatrixAt(i, _lo.matrix); L.mesh.setColorAt(i, LIT[st]);
     }

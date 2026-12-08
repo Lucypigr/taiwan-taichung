@@ -25,7 +25,7 @@ export function seedTraffic(seed: number) {
   rand = () => { a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 }
 
-const F_CAR = 1, F_PED = 2, F_ONEWAY = 4, F_MEDIAN = 8, F_PARKING = 16;
+const F_CAR = 1, F_PED = 2, F_ONEWAY = 4, F_NO_LEFT = 8, F_PARKING = 16, F_NO_RIGHT = 32;
 const enum Kind { Car = 0, Scooter = 1, Ped = 2 }
 /** Collision groups: traffic bodies (camera / wheel rays skip them); pedestrians only block the player on foot. */
 export const GROUP_TRAFFIC = 0x0002ffff, GROUP_PED = 0x00040008;
@@ -226,8 +226,10 @@ export class Traffic {
 
   private laneOff(e: Edge, a: Agent, dir: 1 | -1, side = a.side) {
     if (a.kind === Kind.Ped) {
-      if (e.f & F_MEDIAN && side === (dir > 0 ? -1 : 1)) side = -side as 1 | -1; // no sidewalk next to a planted median
-      return e.s > 0 ? side * (e.w / 2 + Math.max(0.55, e.s * 0.55)) : side * Math.min(0.7, e.w * 0.25);
+      const abs = side * dir; // side relative to the edge's own direction
+      if ((abs < 0 && e.f & F_NO_LEFT) || (abs > 0 && e.f & F_NO_RIGHT)) side = -side as 1 | -1; // no sidewalk there (median, slow lane, another road)
+      // walking line beyond the kerb hedge on wide sidewalks (matches walkOff in scripts/build-map.mjs)
+      return e.s > 0 ? side * (e.s >= 3 ? e.w / 2 + 1.65 + (e.s - 1.65) * 0.5 : e.w / 2 + Math.max(0.55, e.s * 0.55)) : side * Math.min(0.7, e.w * 0.25);
     }
     if (a.pulled > 0 || (a.police && a.chase && a.chase.pulled > 0)) return (e.f & F_ONEWAY ? e.w / 2 : Math.max(1.3, e.w / 2 - (e.f & F_PARKING ? 2 : 0.3))) - 1.1; // pulled over at the kerb
     if (e.f & F_ONEWAY) {

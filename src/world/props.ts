@@ -108,7 +108,7 @@ export function propGeos() {
   sc.box(0, 1.18, 0.6, 0.32, 0.03, 0.03, 0, dark); // handlebar
 
   const tlPole = G(); tlPole.cylinder(0, 0, 0, 0.13, 6, col('#9aa0a6'), 6);
-  const tlArm = G(); tlArm.box(-0.5, 5.8, 0, 0.5, 0.07, 0.07, 0, col('#9aa0a6')); // unit length along -x, scaled per instance
+  const tlArm = G(); tlArm.box(0.5, 5.8, 0, 0.5, 0.07, 0.07, 0, col('#9aa0a6')); // unit length along +x (from the kerb-side pole over the approach lanes), scaled per instance
   const tlHead = G(); // horizontal 3-lamp signal facing -z (oncoming traffic)
   tlHead.box(0, 0, 0, 0.6, 0.2, 0.15, 0, col('#2b2b2b'));
   tlHead.box(-0.38, 0, -0.16, 0.13, 0.13, 0.02, 0, col('#522')); // unlit lamps; the lit one is drawn by Chunk.updateLights
