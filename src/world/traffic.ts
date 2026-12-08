@@ -18,6 +18,13 @@ import { signalClock, signalState, greenLeft } from './signals';
  * pieces. Agents exist only around the player; the nearest get kinematic colliders.
  */
 
+/** Random source for the simulation; tests seed it so a run can be replayed exactly. */
+let rand = Math.random;
+export function seedTraffic(seed: number) {
+  let a = seed >>> 0 || 1;
+  rand = () => { a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+
 const F_CAR = 1, F_PED = 2, F_ONEWAY = 4, F_MEDIAN = 8, F_PARKING = 16;
 const enum Kind { Car = 0, Scooter = 1, Ped = 2 }
 /** Collision groups: traffic bodies (camera / wheel rays skip them); pedestrians only block the player on foot. */
@@ -38,7 +45,7 @@ interface Agent {
   color: number; color2: number; scale: number; phase: number; wait: number; id: number; sig: boolean; ghost: number;
   // vehicles
   reckless: boolean; police: boolean; chase: Agent | null; route: { e: Edge; dir: 1 | -1 }[]; trail: { e: Edge; dir: 1 | -1 }[];
-  pulled: number; weaveT: number; badT: number; lights: boolean; committed: boolean;
+  pulled: number; weaveT: number; badT: number; lights: boolean; committed: boolean; stuck: number;
   // pedestrians
   idle: number; idleAt: number; panic: number; crossWait: number; script: Script | null; officer: boolean;
 }
@@ -105,6 +112,18 @@ function conflict(a: Curve, b: Curve, d = 2.1, bFrom = 0) {
 }
 
 interface Debris { body: RAPIER.RigidBody; mesh: THREE.Mesh; t: number }
+interface Wreck { body: RAPIER.RigidBody; mesh: THREE.Object3D; t: number; hl: number; hw: number }
+interface Box { x: number; z: number; tx: number; tz: number; vx: number; vz: number; hl: number; hw: number }
+/** 2D oriented-box overlap (separating axes). */
+function boxesOverlap(a: Box, b: Box, ta: number, tb: number, pad: number) {
+  const ax = a.x + a.vx * ta, az = a.z + a.vz * ta, bx = b.x + b.vx * tb, bz = b.z + b.vz * tb, dx = bx - ax, dz = bz - az;
+  for (const [ux, uz] of [[a.tx, a.tz], [a.tz, -a.tx], [b.tx, b.tz], [b.tz, -b.tx]]) {
+    const ra = a.hl * Math.abs(a.tx * ux + a.tz * uz) + a.hw * Math.abs(a.tz * ux - a.tx * uz);
+    const rb = b.hl * Math.abs(b.tx * ux + b.tz * uz) + b.hw * Math.abs(b.tz * ux - b.tx * uz);
+    if (Math.abs(dx * ux + dz * uz) > ra + rb + pad) return false;
+  }
+  return true;
+}
 export interface Hitter { x: number; z: number; tx: number; tz: number; vx: number; vz: number; hl: number; hw: number }
 
 export class Traffic {
@@ -113,7 +132,7 @@ export class Traffic {
   obstacles: { x: number; z: number; r: number }[] = [];
   /** moving player vehicles that can hit pedestrians (set by main every frame) */
   hitters: Hitter[] = [];
-  stats = { shattered: 0, reckless: 0, chases: 0, caught: 0, redRuns: 0 };
+  stats = { shattered: 0, crashes: 0, reckless: 0, chases: 0, caught: 0, redRuns: 0 };
   /** latest notable event for the HUD */
   message = ''; messageT = 0;
   private edges = new Map<number, Edge>();
@@ -122,20 +141,25 @@ export class Traffic {
   private seen = new Set<string>();
   private group = new THREE.Group();
   private meshes: Record<'car' | 'scooter' | 'rShirt' | 'rHelmet' | 'rFixed' | 'pedShirt' | 'pedHead' | 'arm' | 'leg' | 'stripe' | 'lbRed' | 'lbBlue', THREE.InstancedMesh>;
-  private age = 0; private scanT = 0; private nextId = 1; private recklessT = 40 + Math.random() * 40;
+  private age = 0; private scanT = 0; private nextId = 1; private recklessT = 40 + rand() * 40;
   private o = new THREE.Object3D();
   private target: Record<Kind, number>;
   private pools: { body: RAPIER.RigidBody; col: RAPIER.Collider; agent: Agent | null; kind: Kind }[] = [];
   private inJunction = new Map<number, Agent[]>();
   private approaching = new Map<number, Agent[]>();
   private debris: Debris[] = [];
+  /** vehicles knocked out of traffic by a crash: dynamic rigid bodies until they are cleared away */
+  wrecks: Wreck[] = [];
+  private obsAll: { x: number; z: number; r: number }[] = [];
+  private g: ReturnType<typeof geos>; private pg: ReturnType<typeof propGeos>;
+  private vehMats = new Map<string, THREE.MeshLambertMaterial>();
   private boxGeos = new Map<string, THREE.BoxGeometry>();
   private boxMats = new Map<string, THREE.MeshLambertMaterial>();
   private focus = { x: 0, z: 0 };
 
   constructor(scene: THREE.Scene, private chunks: Pick<ChunkManager, 'chunks' | 'chunkSize' | 'halfSize'>, private physics: Physics, opts: { cars: number; scooters: number; peds: number }) {
     this.target = { [Kind.Car]: opts.cars, [Kind.Scooter]: opts.scooters, [Kind.Ped]: opts.peds } as Record<Kind, number>;
-    const g = geos(), pg = propGeos(), mat = new THREE.MeshLambertMaterial({ vertexColors: true }), glow = new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false });
+    const g = (this.g = geos()), pg = (this.pg = propGeos()), mat = new THREE.MeshLambertMaterial({ vertexColors: true }), glow = new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false });
     const nP = opts.peds + 4, nC = opts.cars + 2;
     const mk = (geo: THREE.BufferGeometry, n: number, m0: THREE.Material = mat, shadow = true) => {
       const m = new THREE.InstancedMesh(geo, m0, Math.max(1, n));
@@ -205,7 +229,7 @@ export class Traffic {
       if (e.f & F_MEDIAN && side === (dir > 0 ? -1 : 1)) side = -side as 1 | -1; // no sidewalk next to a planted median
       return e.s > 0 ? side * (e.w / 2 + Math.max(0.55, e.s * 0.55)) : side * Math.min(0.7, e.w * 0.25);
     }
-    if (a.pulled > 0) return (e.f & F_ONEWAY ? e.w / 2 : Math.max(1.3, e.w / 2 - (e.f & F_PARKING ? 2 : 0.3))) - 1.1; // pulled over at the kerb
+    if (a.pulled > 0 || (a.police && a.chase && a.chase.pulled > 0)) return (e.f & F_ONEWAY ? e.w / 2 : Math.max(1.3, e.w / 2 - (e.f & F_PARKING ? 2 : 0.3))) - 1.1; // pulled over at the kerb
     if (e.f & F_ONEWAY) {
       if (a.kind === Kind.Scooter) return e.w / 2 - 0.75;
       const n = Math.max(1, Math.round(e.w / 3.3)), k = Math.min(n - 1, Math.floor(a.lane * n));
@@ -219,7 +243,13 @@ export class Traffic {
   private laneFree(a: Agent, lane: number) {
     const off = this.laneOff(a.e, { ...a, lane }, a.dir);
     if (Math.abs(off - a.off) < 0.5) return false;
-    return !this.agents.some((b) => b !== a && b.kind !== Kind.Ped && !b.conn && b.e === a.e && b.dir === a.dir && Math.abs(b.s - a.s) < 9 && Math.abs(b.off - off) < 1.8);
+    return !this.agents.some((b) => b !== a && b.kind !== Kind.Ped && !b.conn && b.e === a.e && b.dir === a.dir && Math.abs(b.s - a.s) < 9 + Math.abs(a.v - b.v) * 1.5 && Math.abs(b.off - off) < 1.8);
+  }
+  /** No oncoming vehicle on this stretch for the next ~45 m (before pulling out to pass). */
+  private oncomingClear(a: Agent) {
+    if (a.e.f & F_ONEWAY) return true;
+    return !this.agents.some((b) => b.kind !== Kind.Ped && b.tx * a.tx + b.tz * a.tz < -0.5 && Math.abs(b.x - a.x) < 50 && Math.abs(b.z - a.z) < 50 &&
+      (b.x - a.x) * a.tx + (b.z - a.z) * a.tz > -3 && (b.x - a.x) * a.tx + (b.z - a.z) * a.tz < 45 && Math.abs((b.x - a.x) * a.tz - (b.z - a.z) * a.tx) < 7);
   }
   private multiLane(a: Agent) { return a.kind === Kind.Car && (a.e.f & F_ONEWAY ? a.e.w > 6 : a.e.w / 2 - (a.e.f & F_PARKING ? 2 : 0.3) > 4.6); }
 
@@ -256,6 +286,10 @@ export class Traffic {
         const [s0] = this.trims(e, a, dir), off1 = this.laneOff(e, a, dir, side), p1 = this.poseAt(e, dir, s0, off1);
         const gapLen = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
         const cross = a.kind === Kind.Ped && gapLen > 4.5 && (e.f & F_CAR || a.e.f & F_CAR) !== 0;
+        if (cross) { // cross one road at a time, never diagonally through the middle of the junction
+          const [nx, nz] = endXZ(a.e, a.dir), sx = p1[0] - p0[0], sz = p1[1] - p0[1], t = Math.max(0, Math.min(1, ((nx - p0[0]) * sx + (nz - p0[1]) * sz) / (gapLen * gapLen)));
+          if (Math.hypot(p0[0] + sx * t - nx, p0[1] + sz * t - nz) < Math.max(2.5, gapLen * 0.22)) continue;
+        }
         const cos = p0[2] * p1[2] + p0[3] * p1[3], turn = Math.abs(cos) > 0.85 && cos > 0 ? 0 : Math.sign(p0[2] * p1[3] - p0[3] * p1[2]);
         let w = uturn ? 0.08 : cos > 0.7 ? 4 : cos > -0.4 ? 1.3 : 0.12;
         if (a.kind !== Kind.Ped) w *= 1 + e.k * 0.6;
@@ -282,7 +316,7 @@ export class Traffic {
       return best;
     }
     if (!c.length) return null;
-    let r = Math.random() * total;
+    let r = rand() * total;
     for (const x of c) { r -= x.w; if (r <= 0) return x; }
     return c[c.length - 1];
   }
@@ -348,11 +382,11 @@ export class Traffic {
   // ---------------- spawning ----------------
   private newAgent(kind: Kind, e: Edge, dir: 1 | -1, s: number): Agent {
     return {
-      kind, e, dir, s, seg: dir > 0 ? 0 : e.cum.length - 2, lane: Math.random(), side: Math.random() < 0.5 ? 1 : -1, v: 0, vmax: 0, off: 0, nudge: 0, nudgeT: 0,
-      plan: null, conn: null, toLine: 99, x: 0, z: 0, tx: 0, tz: 1, yaw: 0, color: (Math.random() * 1000) | 0, color2: (Math.random() * 1000) | 0,
-      scale: 0.93 + Math.random() * 0.12, phase: Math.random() * 6.3, wait: 0, id: this.nextId++, sig: false, ghost: 0,
-      reckless: false, police: false, chase: null, route: [], trail: [], pulled: 0, weaveT: 0, badT: 0, lights: false, committed: false,
-      idle: 0, idleAt: Math.random() < 0.12 ? Math.random() * e.L : Infinity, panic: 0, crossWait: 0, script: null, officer: false,
+      kind, e, dir, s, seg: dir > 0 ? 0 : e.cum.length - 2, lane: rand(), side: rand() < 0.5 ? 1 : -1, v: 0, vmax: 0, off: 0, nudge: 0, nudgeT: 0,
+      plan: null, conn: null, toLine: 99, x: 0, z: 0, tx: 0, tz: 1, yaw: 0, color: (rand() * 1000) | 0, color2: (rand() * 1000) | 0,
+      scale: 0.93 + rand() * 0.12, phase: rand() * 6.3, wait: 0, id: this.nextId++, sig: false, ghost: 0,
+      reckless: false, police: false, chase: null, route: [], trail: [], pulled: 0, weaveT: 0, badT: 0, lights: false, committed: false, stuck: 0,
+      idle: 0, idleAt: rand() < 0.12 ? rand() * e.L : Infinity, panic: 0, crossWait: 0, script: null, officer: false,
     };
   }
   private place(a: Agent) {
@@ -370,21 +404,21 @@ export class Traffic {
     if (!keys.length) return false;
     const tmp = [0, 0, 0, 0];
     for (let tries = 0; tries < 12; tries++) {
-      const list = this.byChunk.get(keys[(Math.random() * keys.length) | 0])!, e = list[(Math.random() * list.length) | 0];
+      const list = this.byChunk.get(keys[(rand() * keys.length) | 0])!, e = list[(rand() * list.length) | 0];
       const flag = kind === Kind.Ped ? F_PED : F_CAR;
       if (!(e.f & flag) || (kind !== Kind.Ped && e.w < (kind === Kind.Car ? 5 : 3.5))) continue;
-      if (Math.random() > e.L / 120 + 0.15) continue; // longer edges get more agents
-      const dir: 1 | -1 = e.f & F_ONEWAY && kind !== Kind.Ped ? 1 : Math.random() < 0.5 ? 1 : -1;
+      if (rand() > e.L / 120 + 0.15) continue; // longer edges get more agents
+      const dir: 1 | -1 = e.f & F_ONEWAY && kind !== Kind.Ped ? 1 : rand() < 0.5 ? 1 : -1;
       const a = this.newAgent(kind, e, dir, 0);
       const [t0, t1x] = this.trims(e, a, dir), t1 = kind === Kind.Ped ? t1x : t1x - CAR_HALF - 12; if (t1 - t0 < 2) continue; // vehicles: not between stop line and junction
-      a.s = t0 + Math.random() * (t1 - t0);
+      a.s = t0 + rand() * (t1 - t0);
       a.off = this.laneOff(e, a, dir);
       this.pose(a, e, dir, a.s, a.off, tmp);
       const d = Math.hypot(tmp[0] - fx, tmp[1] - fz); if (d < rMin || d > rMax) continue;
       const clear = kind === Kind.Ped ? 1.2 : 9;
       if (this.agents.some((b) => Math.abs(b.x - tmp[0]) < clear && Math.abs(b.z - tmp[1]) < clear && (b.kind === Kind.Ped) === (kind === Kind.Ped))) continue;
       this.place(a);
-      a.vmax = kind === Kind.Ped ? 1.05 + Math.random() * 0.5 : SPEED[Math.min(6, e.k)] * (kind === Kind.Scooter ? 0.85 : 1) * (0.85 + Math.random() * 0.25);
+      a.vmax = kind === Kind.Ped ? 1.05 + rand() * 0.5 : SPEED[Math.min(6, e.k)] * (kind === Kind.Scooter ? 0.85 : 1) * (0.85 + rand() * 0.25);
       a.v = kind === Kind.Ped ? a.vmax : a.vmax * 0.7;
       this.agents.push(a);
       return true;
@@ -395,7 +429,7 @@ export class Traffic {
   // ---------------- reckless drivers + police ----------------
   private pickReckless(fx: number, fz: number) {
     const c = this.agents.filter((a) => a.kind === Kind.Car && !a.conn && !a.police && Math.hypot(a.x - fx, a.z - fz) > 40 && Math.hypot(a.x - fx, a.z - fz) < 160);
-    const a = c[(Math.random() * c.length) | 0]; if (!a) return;
+    const a = c[(rand() * c.length) | 0]; if (!a) return;
     a.reckless = true; a.vmax = Math.max(a.vmax * 1.5, 17); a.badT = 0; a.trail = [{ e: a.e, dir: a.dir }];
     this.stats.reckless++;
   }
@@ -419,12 +453,12 @@ export class Traffic {
   private endChase(p: Agent) {
     const v = p.chase; p.chase = null; p.lights = false; p.vmax = 12; p.route = [];
     if (v) { v.reckless = false; v.vmax = SPEED[Math.min(6, v.e.k)]; v.pulled = 0; }
-    this.recklessT = 70 + Math.random() * 70;
+    this.recklessT = 70 + rand() * 70;
   }
   private officerWalk(p: Agent, v: Agent) {
-    // officer gets out of the patrol car (driver side = left) and walks to the violator's window, then back
-    const L = (a: Agent, d: number) => [a.x + a.tz * d, a.z - a.tx * d];
-    const from = L(p, 1.4), to = [v.x + v.tz * 1.5 - v.tx * 0.6, v.z - v.tx * 1.5 - v.tz * 0.6];
+    // both cars stand at the kerb: the officer gets out on the kerb side and walks to the violator's window, out of traffic
+    const R = (a: Agent, d: number, back = 0) => [a.x - a.tz * d - a.tx * back, a.z + a.tx * d - a.tz * back];
+    const from = R(p, 1.35), to = R(v, 1.35, 0.6);
     const o = this.newAgent(Kind.Ped, p.e, p.dir, p.s);
     o.officer = true; o.vmax = 1.3; o.v = 1.3; o.idleAt = Infinity; o.x = from[0]; o.z = from[1];
     o.script = { pts: [from, to, to, from], i: 0, hold: 0, holdAt: 2 };
@@ -447,8 +481,8 @@ export class Traffic {
     for (const [px, py, pz, bw, bh, bd, color] of parts) {
       const x = a.x + (px * c + pz * sn) * s, z = a.z + (-px * sn + pz * c) * s, y = py * s;
       const body = w.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(x, y, z).setRotation({ x: 0, y: Math.sin(a.yaw / 2), z: 0, w: Math.cos(a.yaw / 2) })
-        .setLinvel(h.vx * (0.75 + Math.random() * 0.5) + (Math.random() - 0.5) * 3, 2 + Math.random() * 3 + sp * 0.18, h.vz * (0.75 + Math.random() * 0.5) + (Math.random() - 0.5) * 3)
-        .setAngvel({ x: (Math.random() - 0.5) * 14, y: (Math.random() - 0.5) * 14, z: (Math.random() - 0.5) * 14 }).setCcdEnabled(true).setLinearDamping(0.15).setAngularDamping(0.3));
+        .setLinvel(h.vx * (0.75 + rand() * 0.5) + (rand() - 0.5) * 3, 2 + rand() * 3 + sp * 0.18, h.vz * (0.75 + rand() * 0.5) + (rand() - 0.5) * 3)
+        .setAngvel({ x: (rand() - 0.5) * 14, y: (rand() - 0.5) * 14, z: (rand() - 0.5) * 14 }).setCcdEnabled(true).setLinearDamping(0.15).setAngularDamping(0.3));
       w.createCollider(RAPIER.ColliderDesc.cuboid((bw * s) / 2, (bh * s) / 2, (bd * s) / 2).setDensity(350).setFriction(0.8).setRestitution(0.25), body);
       const mesh = new THREE.Mesh(this.box(bw * s, bh * s, bd * s), this.mat(color)); mesh.castShadow = true;
       this.group.add(mesh);
@@ -458,16 +492,16 @@ export class Traffic {
     this.stats.shattered++;
     // everyone nearby runs away from the crash
     for (const b of this.agents) if (b.kind === Kind.Ped && !b.officer && Math.hypot(b.x - a.x, b.z - a.z) < 28) {
-      b.panic = 8 + Math.random() * 4; b.idle = 0;
-      if ((a.x - b.x) * b.tx + (a.z - b.z) * b.tz > 0 && !b.conn) { b.dir = -b.dir as 1 | -1; b.s = b.e.L - b.s; b.side = -b.side as 1 | -1; b.plan = null; }
+      b.panic = 8 + rand() * 4; b.idle = 0;
+      if ((a.x - b.x) * b.tx + (a.z - b.z) * b.tz > 0 && !b.conn) { this.turnAround(b); }
     }
   }
   private removeDebris(d: Debris) { this.physics.world.removeRigidBody(d.body); d.mesh.removeFromParent(); }
   private hits(dt: number) {
     const H: Hitter[] = [...this.hitters];
+    for (const w of this.wrecks) { const v = w.body.linvel(), t = w.body.translation(), f = this.fwd(w); if (v.x * v.x + v.z * v.z > 6) H.push({ x: t.x, z: t.z, tx: f[0], tz: f[1], vx: v.x, vz: v.z, hl: w.hl, hw: w.hw }); }
     for (const b of this.agents) if (b.kind !== Kind.Ped && b.v > 2.5 && Math.hypot(b.x - this.focus.x, b.z - this.focus.z) < 120)
       H.push({ x: b.x, z: b.z, tx: b.tx, tz: b.tz, vx: b.tx * b.v, vz: b.tz * b.v, hl: b.kind === Kind.Car ? 2.15 : 0.95, hw: b.kind === Kind.Car ? 0.9 : 0.4 });
-    if (!H.length) return;
     const dead = new Set<Agent>();
     for (const a of this.agents) {
       if (a.kind !== Kind.Ped) continue;
@@ -479,6 +513,12 @@ export class Traffic {
       }
     }
     if (dead.size) this.agents = this.agents.filter((a) => !dead.has(a));
+    for (const w of [...this.wrecks]) {
+      w.t += dt;
+      const t = w.body.translation(), r = w.body.rotation();
+      if (w.t > 50 || t.y < -20 || Math.hypot(t.x - this.focus.x, t.z - this.focus.z) > 420) { this.removeWreck(w); continue; }
+      w.mesh.position.set(t.x, t.y, t.z); w.mesh.quaternion.set(r.x, r.y, r.z, r.w);
+    }
     for (const d of [...this.debris]) {
       d.t += dt;
       if (d.t > 25) { this.removeDebris(d); this.debris.splice(this.debris.indexOf(d), 1); continue; }
@@ -487,6 +527,62 @@ export class Traffic {
       if (d.t > 21) d.mesh.scale.setScalar(Math.max(0.01, (25 - d.t) / 4));
       if (t.y < -20) { this.removeDebris(d); this.debris.splice(this.debris.indexOf(d), 1); }
     }
+  }
+
+  // ---------------- crashes between vehicles ----------------
+  /** Horizontal forward (local +z) of a wreck body. */
+  private fwd(w: Wreck) { const q = w.body.rotation(), x = 2 * (q.x * q.z + q.w * q.y), z = 1 - 2 * (q.x * q.x + q.y * q.y), l = Math.hypot(x, z) || 1; return [x / l, z / l]; }
+  private vehMat(c: THREE.Color) { const k = c.getHexString(); let m = this.vehMats.get(k); if (!m) this.vehMats.set(k, (m = new THREE.MeshLambertMaterial({ vertexColors: true, color: c }))); return m; }
+  private removeWreck(w: Wreck) { this.physics.world.removeRigidBody(w.body); w.mesh.removeFromParent(); this.wrecks.splice(this.wrecks.indexOf(w), 1); }
+  /** Take a vehicle out of traffic and hand it to the physics engine with its current velocity. */
+  private wreck(a: Agent, hit: { vx: number; vz: number } | null) {
+    const car = a.kind === Kind.Car, h = a.yaw / 2;
+    const body = this.physics.world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(a.x, 0.04, a.z).setRotation({ x: 0, y: Math.sin(h), z: 0, w: Math.cos(h) })
+      .setLinvel(a.tx * a.v, 0, a.tz * a.v).setCcdEnabled(true).setLinearDamping(0.25).setAngularDamping(0.7));
+    this.physics.world.createCollider((car ? RAPIER.ColliderDesc.cuboid(0.88, 0.7, 2.15).setTranslation(0, 0.75, 0).setDensity(115) : RAPIER.ColliderDesc.cuboid(0.35, 0.6, 0.9).setTranslation(0, 0.65, 0).setDensity(200))
+      .setFriction(0.75).setRestitution(0.12).setCollisionGroups(GROUP_TRAFFIC), body);
+    const mesh = new THREE.Group();
+    const add = (geo: THREE.BufferGeometry, m: THREE.Material) => { const x = new THREE.Mesh(geo, m); x.castShadow = true; mesh.add(x); };
+    if (car) {
+      add(this.pg.car, this.vehMat(a.police ? WHITE : CARS[a.color % CARS.length]));
+      if (a.police) { add(this.g.stripe, this.vehMat(WHITE)); add(this.g.lbRed, this.vehMat(RED_ON)); add(this.g.lbBlue, this.vehMat(BLUE_ON)); }
+    } else {
+      add(this.pg.scooter, this.vehMat(SCOOTERS[a.color % SCOOTERS.length]));
+      this.shatter(a, hit ?? { vx: a.tx * a.v, vz: a.tz * a.v }); // the rider is thrown off
+    }
+    mesh.position.set(a.x, 0.04, a.z); mesh.quaternion.set(0, Math.sin(h), 0, Math.cos(h));
+    this.group.add(mesh);
+    this.wrecks.push({ body, mesh, t: 0, hl: car ? 2.15 : 0.9, hw: car ? 0.9 : 0.38 });
+    while (this.wrecks.length > 14) this.removeWreck(this.wrecks[0]);
+    if (a.police && a.chase) this.endChase(a);
+    for (const p of this.agents) if (p.police && p.chase === a) { this.say('💥 違規車輛撞車，警方到場處理', a.x, a.z); this.endChase(p); }
+    for (const b of this.agents) if (b.kind === Kind.Ped && !b.officer && Math.hypot(b.x - a.x, b.z - a.z) < 25) b.panic = 6 + rand() * 4;
+  }
+  /** Vehicles about to hit each other (or be hit by the player's car or a wreck) become physics bodies before the contact. */
+  private crashes() {
+    const box = (a: Agent): Box => ({ x: a.x, z: a.z, tx: a.tx, tz: a.tz, vx: a.tx * a.v, vz: a.tz * a.v, hl: a.kind === Kind.Car ? 2.15 : 0.9, hw: a.kind === Kind.Car ? 0.88 : 0.38 });
+    const movers: (Box & { agent?: Agent })[] = this.hitters.map((h) => ({ ...h, hw: h.hw - 0.05 }));
+    for (const w of this.wrecks) { const v = w.body.linvel(); if (v.x * v.x + v.z * v.z > 1.5) { const t = w.body.translation(), f = this.fwd(w); movers.push({ x: t.x, z: t.z, tx: f[0], tz: f[1], vx: v.x, vz: v.z, hl: w.hl, hw: w.hw }); } }
+    for (const a of this.agents) if (a.kind !== Kind.Ped && a.reckless && a.v > 3 && a.ghost <= 0) movers.push({ ...box(a), agent: a });
+    if (!movers.length) return;
+    const hit = new Map<Agent, { vx: number; vz: number }>();
+    for (const m of movers) {
+      if (m.agent && hit.has(m.agent)) continue;
+      for (const a of this.agents) {
+        if (a.kind === Kind.Ped || a === m.agent || a.ghost > 0 || hit.has(a) || Math.abs(a.x - m.x) > 12 || Math.abs(a.z - m.z) > 12) continue;
+        const b = box(a), rvx = m.vx - b.vx, rvz = m.vz - b.vz;
+        if (rvx * rvx + rvz * rvz < (m.agent ? 16 : 1.5)) continue; // reckless driver vs traffic: only a real impact, not tailgating
+        if (boxesOverlap(m, b, 0, 0, 0.1) || boxesOverlap(m, b, 0.08, 0.08, 0.05) || boxesOverlap(m, b, 0.16, 0.16, 0)) {
+          hit.set(a, { vx: m.vx, vz: m.vz });
+          if (m.agent) hit.set(m.agent, { vx: b.vx, vz: b.vz });
+          break;
+        }
+      }
+    }
+    if (!hit.size) return;
+    for (const [a, h] of hit) { this.wreck(a, h); this.stats.crashes++; }
+    const [a0] = hit.keys(); this.say('💥 發生車禍！', a0.x, a0.z);
+    this.agents = this.agents.filter((a) => !hit.has(a));
   }
 
   // ---------------- simulation ----------------
@@ -507,6 +603,14 @@ export class Traffic {
       if (a.conn) { const l = this.inJunction.get(a.conn.node); if (l) l.push(a); else this.inJunction.set(a.conn.node, [a]); }
       else if (a.kind !== Kind.Ped && a.plan && a.toLine < 25) { const l = this.approaching.get(a.plan.node); if (l) l.push(a); else this.approaching.set(a.plan.node, [a]); }
     }
+    this.obsAll = this.obstacles;
+    if (this.wrecks.length) { // traffic stops for (and steers around) crashed vehicles
+      this.obsAll = this.obstacles.slice();
+      for (const w of this.wrecks) {
+        const t = w.body.translation(), f = this.fwd(w);
+        for (const k of w.hl > 1.5 ? [-1.4, 0, 1.4] : [0]) this.obsAll.push({ x: t.x + f[0] * k, z: t.z + f[1] * k, r: w.hl > 1.5 ? 1.0 : 0.6 });
+      }
+    }
     const keep: Agent[] = [];
     for (const a of this.agents) {
       if (a.kind === Kind.Ped ? this.stepPed(a, dt) : this.stepVehicle(a, dt)) {
@@ -517,6 +621,7 @@ export class Traffic {
     }
     for (const a of keep) if (a.police && a.chase && !keep.includes(a.chase)) this.endChase(a); // violator gone
     this.agents = keep;
+    this.crashes();
     this.hits(dt);
     this.render();
     this.colliders(fx, fz);
@@ -529,7 +634,7 @@ export class Traffic {
         const c = a.conn; c.t += step; step = 0;
         if (c.t >= c.curve.len) {
           step = c.t - c.curve.len; a.e = c.e; a.dir = c.dir; a.s = c.s0; a.seg = c.dir > 0 ? 0 : c.e.cum.length - 2; a.conn = null; a.plan = null;
-          if (a.kind === Kind.Ped) { a.side = c.side; a.idleAt = Math.random() < 0.1 ? a.s + Math.random() * a.e.L : Infinity; }
+          if (a.kind === Kind.Ped) { a.side = c.side; a.idleAt = rand() < 0.1 ? a.s + rand() * a.e.L : Infinity; }
           if (a.reckless) { a.trail.push({ e: a.e, dir: a.dir }); if (a.trail.length > 30) a.trail.shift(); for (const p of this.agents) if (p.police && p.chase === a) p.route.push({ e: a.e, dir: a.dir }); }
         }
       } else {
@@ -573,7 +678,7 @@ export class Traffic {
     if (a.ghost > 0 && (a.ghost -= dt) <= 0) // finish passing through before colliding again
       for (const b of this.agents) if (b !== a && b.kind !== Kind.Ped && Math.abs(b.x - a.x) < 4.5 && Math.abs(b.z - a.z) < 4.5 && Math.hypot(b.x - a.x, b.z - a.z) < (a.kind + b.kind === 0 ? 4.6 : 3)) { a.ghost = 0.3; break; }
     for (const b of this.agents) {
-      if (b === a || (a.ghost > 0 && b.kind !== Kind.Ped)) continue;
+      if (b === a || (a.ghost > 0 && b.kind !== Kind.Ped) || (a.reckless && b.kind === Kind.Ped)) continue;
       const dx = b.x - a.x, dz = b.z - a.z; if (Math.abs(dx) > look + 3 || Math.abs(dz) > look + 3) continue;
       const along = dx * a.tx + dz * a.tz; if (along <= 0 || along > look) continue;
       const lat = Math.abs(dx * a.tz - dz * a.tx), bw = b.kind === Kind.Car ? 0.9 : b.kind === Kind.Scooter ? 0.4 : 0.35;
@@ -584,8 +689,9 @@ export class Traffic {
       if (b.kind !== Kind.Ped && dot < 0.9) { const sn = Math.sqrt(1 - dot * dot); if (lat > bw * Math.abs(dot) + bh * sn + (a.kind === Kind.Car ? 0.95 : 0.45)) continue; bh = bh * Math.abs(dot) + bw * sn; }
       if (along - half - bh < gap) { gap = along - half - bh; leader = b; }
     }
-    for (const o of this.obstacles) {
-      const dx = o.x - a.x, dz = o.z - a.z, along = dx * a.tx + dz * a.tz;
+    for (let i = 0; i < this.obsAll.length; i++) {
+      if (a.ghost > 0 && i >= this.obstacles.length) break; // jam breaker: also squeeze past crashed vehicles
+      const o = this.obsAll[i], dx = o.x - a.x, dz = o.z - a.z, along = dx * a.tx + dz * a.tz;
       if (along <= 0 || along > look || Math.abs(dx * a.tz - dz * a.tx) > o.r + 1.0) continue;
       if (along - half - o.r < gap) { gap = along - half - o.r; leader = null; }
     }
@@ -593,7 +699,7 @@ export class Traffic {
     if (!a.conn) {
       let sig = this.signalAt(a.e, a.dir);
       if (sig < 0 && a.plan && a.plan.e.L < 2 * half + 10) { const s2 = this.signalAt(a.plan.e, a.plan.dir); if (s2 === 2) sig = 2; } // light right behind a short link
-      if (a.toLine > -0.5 && sig > 0 && !a.reckless && !chasing && (sig === 2 || a.toLine > Math.max(3, (a.v * a.v) / 10))) { gap = Math.min(gap, a.toLine); onRed = true; }
+      if ((a.toLine > -0.5 || (a.v < 2 && sig === 2)) && sig > 0 && !a.reckless && !chasing && (sig === 2 || a.toLine > Math.max(3, (a.v * a.v) / 10))) { gap = Math.min(gap, a.toLine); onRed = true; }
       else if (a.plan && a.toLine < 14 && !a.reckless && !chasing && this.mustYield(a, sig)) { gap = Math.min(gap, Math.max(0.3, a.toLine)); yieldJ = true; } // (checked up to the moment of entering)
     }
     let vmax = a.vmax;
@@ -632,19 +738,23 @@ export class Traffic {
     }
     // ---- speed (car following with a time headway; reckless drivers tailgate) ----
     const headway = a.reckless || chasing ? 0.6 : 1.4, margin = a.reckless || chasing ? 0.8 : 1.5;
-    const want = Math.min(vmax, Math.max(0, (gap - margin) / headway));
+    const room = Math.max(0, gap - margin), want = Math.min(vmax, room / headway, Math.sqrt(2 * 6 * room)); // and never faster than it can stop in the gap
     a.v = want > a.v ? Math.min(want, a.v + (a.reckless || chasing ? 4 : 2.6) * dt) : Math.max(want, a.v - (a.pulled > 0 ? 3 : 8) * dt);
     if (gap < 0.6) a.v = 0;
     a.committed = !a.conn && !onRed && !yieldJ && a.toLine < (a.v * a.v) / 14 + 0.5;
     a.sig = onRed || yieldJ || (!!leader && leader.sig && gap < 12);
     a.wait = a.v < 0.2 && !a.sig && a.pulled <= 0 && !(chasing && a.chase!.pulled > 0) ? a.wait + dt : 0;
-    if (!a.conn && a.wait > 4 && a.wait - dt <= 4) { // something parked in the lane: change lane, otherwise swerve left past it
-      if (this.multiLane(a)) a.lane = (a.lane + 0.5) % 1; else a.nudge = a.kind === Kind.Car ? -2.4 : -1.6;
+    if (!a.conn && a.wait > 4 && a.nudge === 0) { // something parked in the lane: change lane, otherwise swerve left past it once the other lane is clear
+      if (this.multiLane(a)) { if (a.wait - dt <= 4) a.lane = (a.lane + 0.5) % 1; }
+      else if (this.oncomingClear(a)) a.nudge = a.kind === Kind.Car ? -2.4 : -1.6;
     }
     if (a.wait > 20) { a.ghost = 3; a.wait = 0; } // last resort against a jam nobody can resolve
+    // ...including circular waits where everyone is yielding to someone else (red lights are at most ~31 s)
+    a.stuck = a.v < 0.2 && !onRed && a.pulled <= 0 && !(chasing && a.chase!.pulled > 0) ? a.stuck + dt : 0;
+    if (a.stuck > 45) { a.ghost = 3; a.stuck = 0; }
     if (a.reckless) { // weave between lanes
       a.badT += dt;
-      if ((a.weaveT -= dt) <= 0) { a.weaveT = 1.8 + Math.random() * 2; if (this.multiLane(a)) a.lane = Math.random(); }
+      if ((a.weaveT -= dt) <= 0) { a.weaveT = 1.8 + rand() * 2; const l = rand(); if (this.multiLane(a) && this.laneFree(a, l)) a.lane = l; } // cuts in, but into a gap
       if (a.badT > 20) a.badT = this.startChase(a) ? -999 : 12;
     }
     if (chasing && a.chase!.pulled <= 0) { // stuck behind traffic: overtake on the other side of the road with the siren on
@@ -662,7 +772,7 @@ export class Traffic {
     if (a.panic > 0) a.panic -= dt;
     if (a.nudgeT > 0 && (a.nudgeT -= dt) <= 0) a.nudge = 0;
     if (a.idle > 0) { a.idle -= dt; v = 0; }
-    else if (!a.conn && a.s >= a.idleAt) { a.idle = 3 + Math.random() * 6; a.idleAt = Infinity; v = 0; } // stop for a moment (phone, shop window)
+    else if (!a.conn && a.s >= a.idleAt) { a.idle = 3 + rand() * 6; a.idleAt = Infinity; v = 0; } // stop for a moment (phone, shop window)
     const [, t1] = this.trims(a.e, a, a.dir);
     if (!a.conn && !a.plan && t1 - a.s < 6) a.plan = this.makePlan(a);
     // waiting at the kerb to cross
@@ -682,7 +792,7 @@ export class Traffic {
       if (b.tx * a.tx + b.tz * a.tz > 0.5) v = Math.min(v, b.v + (along < 0.9 ? -0.3 : 0));
       else if (!a.conn) { a.nudge = lat > 0 ? 0.55 : -0.55; a.nudgeT = 1.5; }
     }
-    for (const o of this.obstacles) {
+    for (const o of this.obsAll) {
       const dx = o.x - a.x, dz = o.z - a.z, along = dx * a.tx + dz * a.tz, lat = dx * a.tz - dz * a.tx;
       if (along <= 0 || along > 2.2 || Math.abs(lat) > o.r + 0.6) continue;
       if (!a.conn) { a.nudge = lat > 0 ? o.r + 0.7 : -(o.r + 0.7); a.nudgeT = 2; }
@@ -690,12 +800,17 @@ export class Traffic {
     }
     a.v = v;
     a.wait = v === 0 && a.idle <= 0 && !a.plan?.cross ? a.wait + dt : 0;
-    if (a.wait > 3 && !a.conn) { a.dir = -a.dir as 1 | -1; a.s = a.e.L - a.s; a.side = -a.side as 1 | -1; a.plan = null; a.wait = 0; } // truly blocked: walk back
+    if (a.wait > 3 && !a.conn) { this.turnAround(a); a.wait = 0; } // truly blocked: walk back
     a.phase += dt * a.v * (a.panic > 0 ? 3.6 : 5.2);
     if (!this.advance(a, a.v * dt)) return false;
     if (!(v === 0 && a.plan?.cross)) this.poseFromState(a, dt);
     else { let dy = Math.atan2(a.tx, a.tz) - a.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy)); a.yaw += dy * Math.min(1, dt * 5); }
     return true;
+  }
+  /** Walk back the other way on the same sidewalk (offsets are relative to the direction of travel). */
+  private turnAround(a: Agent) {
+    a.dir = -a.dir as 1 | -1; a.s = a.e.L - a.s; a.side = -a.side as 1 | -1; a.plan = null;
+    a.off = -a.off; a.nudge = -a.nudge; a.seg = a.dir > 0 ? 0 : a.e.cum.length - 2;
   }
   private stepScript(a: Agent, dt: number) {
     const S = a.script!;

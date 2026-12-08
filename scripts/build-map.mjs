@@ -196,37 +196,41 @@ for (const [n, rs] of nodeRoads) {
   junction.set(n, rad);
 }
 // planted medians: a one-way carriageway with an opposite one-way carriageway on its left (Taiwan drives on the right)
-{
-  const SG = 30, grid = new Map();
-  for (const r of roadList) if (r.drive && r.oneway) for (let i = 0; i < r.pts.length - 1; i++) {
-    const A = r.pts[i], B = r.pts[i + 1], k = Math.floor((A[0] + B[0]) / 2 / SG) + ',' + Math.floor((A[1] + B[1]) / 2 / SG);
-    if (!grid.has(k)) grid.set(k, []); grid.get(k).push({ r, A, B });
+const SG = 30, onewayGrid = new Map();
+for (const r of roadList) if (r.drive && r.oneway) for (let i = 0; i < r.pts.length - 1; i++) {
+  const A = r.pts[i], B = r.pts[i + 1], k = Math.floor((A[0] + B[0]) / 2 / SG) + ',' + Math.floor((A[1] + B[1]) / 2 / SG);
+  if (!onewayGrid.has(k)) onewayGrid.set(k, []); onewayGrid.get(k).push({ r, A, B });
+}
+/** Gap to the opposite carriageway on the left of segment A→B of road r (null if none within 25 m). */
+function leftTwin(r, A, B, minGap = 0.8) {
+  const L = Math.hypot(B[0] - A[0], B[1] - A[1]); if (L < 1) return null;
+  const dx = (B[0] - A[0]) / L, dz = (B[1] - A[1]) / L, lx = dz, lz = -dx; // left normal
+  const m = [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2];
+  let best = null;
+  for (let gx = -2; gx <= 2; gx++) for (let gz = -2; gz <= 2; gz++) for (const sg of onewayGrid.get((Math.floor(m[0] / SG) + gx) + ',' + (Math.floor(m[1] / SG) + gz)) || []) {
+    if (sg.r === r) continue;
+    const ex = sg.B[0] - sg.A[0], ez = sg.B[1] - sg.A[1], el = Math.hypot(ex, ez) || 1;
+    if ((ex * dx + ez * dz) / el > -0.8) continue; // must run the opposite way
+    const t = Math.max(0, Math.min(1, ((m[0] - sg.A[0]) * ex + (m[1] - sg.A[1]) * ez) / (el * el)));
+    const vx = sg.A[0] + ex * t - m[0], vz = sg.A[1] + ez * t - m[1], d = Math.hypot(vx, vz);
+    if ((vx * lx + vz * lz) < 0.85 * d) continue; // must be on the left
+    if (!best || d < best.d) best = { d, o: sg.r };
   }
-  for (const r of roadList) {
-    if (!r.drive || !r.oneway || (RANK[r.base] || 0) < 3) continue;
-    const gaps = [], pairs = new Map(); let segs = 0;
-    for (let i = 0; i < r.pts.length - 1; i++) {
-      const A = r.pts[i], B = r.pts[i + 1], L = Math.hypot(B[0] - A[0], B[1] - A[1]); if (L < 8) continue; segs++;
-      const dx = (B[0] - A[0]) / L, dz = (B[1] - A[1]) / L, lx = dz, lz = -dx; // left normal
-      const m = [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2];
-      let best = null;
-      for (let gx = -2; gx <= 2; gx++) for (let gz = -2; gz <= 2; gz++) for (const sg of grid.get((Math.floor(m[0] / SG) + gx) + ',' + (Math.floor(m[1] / SG) + gz)) || []) {
-        if (sg.r === r) continue;
-        const ex = sg.B[0] - sg.A[0], ez = sg.B[1] - sg.A[1], el = Math.hypot(ex, ez) || 1;
-        if ((ex * dx + ez * dz) / el > -0.8) continue; // must run the opposite way
-        const t = Math.max(0, Math.min(1, ((m[0] - sg.A[0]) * ex + (m[1] - sg.A[1]) * ez) / (el * el)));
-        const vx = sg.A[0] + ex * t - m[0], vz = sg.A[1] + ez * t - m[1], d = Math.hypot(vx, vz);
-        if ((vx * lx + vz * lz) < 0.85 * d) continue; // must be on the left
-        if (!best || d < best.d) best = { d, o: sg.r };
-      }
-      if (!best) continue;
-      const gap = best.d - r.width / 2 - best.o.width / 2;
-      if (gap > 0.8 && gap < 25) { gaps.push(gap); pairs.set(best.o.id, (pairs.get(best.o.id) || 0) + 1); }
-    }
-    if (gaps.length && gaps.length >= segs * 0.5) {
-      gaps.sort((a, b) => a - b); r.mg = gaps[gaps.length >> 1];
-      r.pair = [...pairs.entries()].sort((a, b) => b[1] - a[1])[0][0];
-    }
+  if (!best) return null;
+  const gap = best.d - r.width / 2 - best.o.width / 2;
+  return gap > minGap && gap < 25 ? { gap, o: best.o } : null;
+}
+for (const r of roadList) {
+  if (!r.drive || !r.oneway || (RANK[r.base] || 0) < 3) continue;
+  const gaps = [], pairs = new Map(); let segs = 0;
+  for (let i = 0; i < r.pts.length - 1; i++) {
+    const A = r.pts[i], B = r.pts[i + 1]; if (Math.hypot(B[0] - A[0], B[1] - A[1]) < 8) continue; segs++;
+    const t = leftTwin(r, A, B); if (!t) continue;
+    gaps.push(t.gap); pairs.set(t.o.id, (pairs.get(t.o.id) || 0) + 1);
+  }
+  if (gaps.length && gaps.length >= segs * 0.5) {
+    gaps.sort((a, b) => a - b); r.mg = gaps[gaps.length >> 1];
+    r.pair = [...pairs.entries()].sort((a, b) => b[1] - a[1])[0][0];
   }
 }
 const signalNodes = [...nodes.values()].filter((n) => n.tags?.highway === 'traffic_signals').map((n) => pt(n.id));
@@ -900,7 +904,7 @@ if (ortho) {
   const use = new Map();
   for (const r of netRoads) { r.nodes.forEach((n, i) => use.set(n, (use.get(n) || 0) + (i === 0 || i === r.nodes.length - 1 ? 2 : 1))); }
   const isNode = (n) => use.get(n) >= 2;
-  const idx = new Map(); let nNodes = 0, nEdges = 0, nCar = 0, nPed = 0, lenCar = 0;
+  const idx = new Map(); let nNodes = 0, nEdges = 0, nCar = 0, nPed = 0, lenCar = 0, nMedian = 0;
   const nodeIdx = (key) => { if (!idx.has(key)) idx.set(key, nNodes++); return idx.get(key); };
   const edges = [];
   for (const r of netRoads) {
@@ -975,15 +979,23 @@ if (ortho) {
       g |= bitS; if (info.group.get(x)) g |= bitG;
     }
     const parking = (r.base === 'residential' || r.base === 'tertiary' || r.base === 'unclassified') && !r.oneway;
+    // median on the left of this piece (divided road): pedestrians keep to the outer sidewalk
+    let median = !!r.mg;
+    if (!median && car && r.oneway) {
+      let with_ = 0, all = 0;
+      for (let i = 0; i < e.pts.length - 1; i++) { const L = Math.hypot(e.pts[i + 1][0] - e.pts[i][0], e.pts[i + 1][1] - e.pts[i][1]); all += L; if (leftTwin(r, e.pts[i], e.pts[i + 1], -5)) with_ += L; }
+      median = all > 0 && with_ >= all * 0.4;
+    }
+    if (median) nMedian++;
     const o = { i: nEdges++, a: nodeIdx(e.a), b: nodeIdx(e.b), p: flat(e.pts), w: r2(r.width), s: r.sw || 0, k: RANK[r.base] || 0,
-      f: (car ? 1 : 0) | (ped ? 2 : 0) | (r.oneway ? 4 : 0) | (r.mg ? 8 : 0) | (parking ? 16 : 0) };
+      f: (car ? 1 : 0) | (ped ? 2 : 0) | (r.oneway ? 4 : 0) | (median ? 8 : 0) | (parking ? 16 : 0) };
     if (g) o.g = g;
     if (A.rad) o.ra = r1(A.rad); if (B.rad) o.rb = r1(B.rad);
     const L = e.pts.reduce((s, p, i) => (i ? s + Math.hypot(p[0] - e.pts[i - 1][0], p[1] - e.pts[i - 1][1]) : 0), 0);
     if (car) { nCar++; lenCar += L; } if (ped) nPed++;
     for (const key of new Set([chunkOf(...e.pts[0]), chunkOf(...e.pts[e.pts.length - 1])])) if (key) (C(key).nt ||= []).push(o);
   }
-  console.log(`traffic network: ${nEdges} edges (${nCar} for cars, ${(lenCar / 1000).toFixed(0)} km; ${nPed} walkable), ${nNodes} nodes`);
+  console.log(`traffic network: ${nEdges} edges (${nCar} for cars, ${(lenCar / 1000).toFixed(0)} km; ${nPed} walkable), ${nNodes} nodes, ${nMedian} edges beside a median`);
 }
 
 // ---------- spawn + cars ----------
