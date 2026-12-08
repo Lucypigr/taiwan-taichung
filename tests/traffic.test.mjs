@@ -28,10 +28,32 @@ ok(c[0] >= 38 && c[1] >= 28 && c[2] >= 48, `agents spawned around the player: ${
 const start = new Map(t.agents.map((a) => [a, [a.x, a.z]]));
 let minSig = 0, entries = 0, redRuns = 0, crossings = 0, kerbWait = 0, unsafe = 0;
 const inConn = new Set();
+// pedestrian activities: joggers, people on their phone, small groups standing and chatting
+const act = { jog: new Set(), phone: new Set(), groups: new Set(), jogV: [], walkV: [], spread: 0, facing: 1, chatMoved: 0, phoneShown: 0, left: new Set() };
+const watchPeds = () => {
+  const P = t.agents.filter((a) => a.kind === 2 && !a.script);
+  for (const a of P) {
+    if (a.act === 1) act.jog.add(a); if (a.act === 2) act.phone.add(a);
+    if (!a.conn && a.panic <= 0 && a.v > 0) (a.act === 1 ? act.jogV : a.act === 0 ? act.walkV : []).push(a.v);
+    if (a.chat > 0 && a.grp) {
+      act.groups.add(a.grp);
+      if (a.v > 0) act.chatMoved++;
+      const ms = P.filter((b) => b.grp === a.grp);
+      for (const b of ms) act.spread = Math.max(act.spread, Math.hypot(a.x - b.x, a.z - b.z));
+      if (ms.length > 1 && a.chatT > 1) { // after turning in: faces the middle of the group
+        const dx = a.grp.cx - a.x, dz = a.grp.cz - a.z, l = Math.hypot(dx, dz);
+        if (l > 0.2) act.facing = Math.min(act.facing, (Math.sin(a.yaw) * dx + Math.cos(a.yaw) * dz) / l);
+      }
+      a.chatT = (a.chatT ?? 0) + 10 * dt;
+    } else if (a.chatT && a.v > 0.5) act.left.add(a); // walked off after the chat
+  }
+  act.phoneShown = Math.max(act.phoneShown, t.meshes.phone.count);
+};
 t.recklessT = 1e9; // no reckless drivers while checking that everyone else obeys the lights
 for (let i = 0; i < 30 * 60; i++) {
   t.update(dt, focus);
   if (i % 30 === 0) minSig = Math.max(minSig, t.agents.filter((a) => a.sig && a.v < 0.2).length);
+  if (i % 10 === 0) watchPeds();
   for (const a of t.agents) {
     if (a.kind === 2 && !a.conn && a.crossWait > 0) kerbWait++;
     if (!a.conn) { inConn.delete(a); continue; }
@@ -147,5 +169,17 @@ for (let i = 0; i < 30 * 300 && !(caught && officer); i++) {
   if (!t.agents.some((a) => a.reckless || (a.police && a.chase) || a.officer) && t.recklessT > 5 && !officer) { t.recklessT = 0; pol = null; } // a chase can also end in a crash: try again
 }
 ok(chased && caught && officer, `reckless driver → police chase → pulled over → officer walks up (${t.stats.reckless} reckless drivers, ${t.stats.crashes} crashes, ${t.stats.chases} chases, ${t.stats.redRuns} red-light runs, ${t.stats.caught} caught)`);
+// pedestrian activities, watched during the 60 s run above; with only 50 pedestrians around one spot a seed can come up
+// short, so walk the focus around the neighbourhood (new pedestrians spawn) until there is enough to judge
+const enough = () => act.jog.size >= 2 && act.jogV.length > 30 && act.phone.size >= 5 && act.groups.size >= 1 && act.left.size >= 1;
+for (let k = 0; k < 8 && !enough(); k++) {
+  const ang = k * 2.4; focus.set(sp.x + Math.cos(ang) * 220, 0, sp.z + Math.sin(ang) * 220);
+  for (let i = 0; i < 30 * 30; i++) { t.update(dt, focus); if (i % 10 === 0) watchPeds(); }
+}
+const mean = (l) => l.reduce((q, v) => q + v, 0) / Math.max(1, l.length);
+ok(act.jog.size >= 2 && mean(act.jogV) > 2.2 && mean(act.jogV) > mean(act.walkV) * 1.7, `some pedestrians jog, clearly faster than walkers (${act.jog.size} joggers at ${mean(act.jogV).toFixed(1)} m/s vs ${mean(act.walkV).toFixed(1)} m/s)`);
+ok(act.phone.size >= 5 && act.phoneShown >= 3, `some walk looking at their phone (${act.phone.size} phone users, up to ${act.phoneShown} phones in hand at once)`);
+ok(act.groups.size >= 1 && act.chatMoved === 0 && act.spread < 1.6 && act.facing > 0.5, `small groups stand together chatting, facing each other (${act.groups.size} groups, ${act.spread.toFixed(2)} m apart at most, facing ≥ ${act.facing.toFixed(2)})`);
+ok(act.left.size >= 1, `chatting groups break up and walk on (${act.left.size} walked off)`);
 await server.close();
 process.exit(fails ? 1 : 0);
