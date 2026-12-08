@@ -91,6 +91,19 @@ if (ped) {
   const ys = pieces.map((d) => d.body.translation().y);
   ok(ys.every((y) => y > -0.5 && y < 3) && [...ys].sort((a, b) => a - b)[4] < 0.8, `pieces land on the ground and stay physical (heights ${ys.map((y) => y.toFixed(2)).join(' ')})`);
 } else ok(false, 'found a pedestrian for the hit test');
+// a moving NPC vehicle that runs into a pedestrian shatters them too
+{
+  const pick = () => t.agents.find((a) => a.kind === 0 && !a.conn && a.v > 4 && Math.hypot(a.x - focus.x, a.z - focus.z) < 100);
+  let car = pick();
+  for (let i = 0; i < 30 * 20 && !car; i++) { ph.world.step(); t.update(dt, focus); car = pick(); }
+  const p2 = t.agents.find((a) => a.kind === 2 && !a.conn);
+  if (car && p2) {
+    const before = t.stats.shattered;
+    p2.x = car.x + car.tx * 1.8; p2.z = car.z + car.tz * 1.8;
+    t.hits(0);
+    ok(t.stats.shattered === before + 1 && !t.agents.includes(p2), `NPC car (${car.v.toFixed(1)} m/s) hitting a pedestrian shatters them`);
+  } else ok(false, 'found an NPC car and a pedestrian for the NPC hit test');
+}
 // a car crashing into an NPC car: the NPC leaves traffic and becomes a physics body that takes the hit
 {
   const { RAPIER } = await server.ssrLoadModule('/src/physics.ts');
