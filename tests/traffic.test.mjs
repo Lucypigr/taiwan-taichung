@@ -94,7 +94,7 @@ if (ped) {
 // a car crashing into an NPC car: the NPC leaves traffic and becomes a physics body that takes the hit
 {
   const { RAPIER } = await server.ssrLoadModule('/src/physics.ts');
-  const npc = t.agents.find((a) => a.kind === 0 && !a.conn && a.v > 2 && a.toLine > 20 && !a.police && !a.reckless && !t.agents.some((b) => b !== a && b.kind < 2 && Math.hypot(b.x - a.x, b.z - a.z) < 12));
+  const npc = t.agents.find((a) => a.kind === 0 && !a.conn && a.v > 2 && a.toLine > 20 && !a.police && !a.reckless && Math.hypot(a.x - focus.x, a.z - focus.z) < 220 && !t.agents.some((b) => b !== a && b.kind < 2 && Math.hypot(b.x - a.x, b.z - a.z) < 12));
   if (npc) {
     const lead = npc.v * 0.5, sx = npc.x + npc.tz * 7 + npc.tx * lead, sz = npc.z - npc.tx * 7 + npc.tz * lead; // from its right side, aimed at where its doors will be
     const body = ph.world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(sx, 0.75, sz).setLinvel(-npc.tz * 14, 0, npc.tx * 14).setCcdEnabled(true));

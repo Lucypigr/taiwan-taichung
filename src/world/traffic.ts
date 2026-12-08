@@ -487,7 +487,7 @@ export class Traffic {
     // everyone nearby runs away from the crash
     for (const b of this.agents) if (b.kind === Kind.Ped && !b.officer && Math.hypot(b.x - a.x, b.z - a.z) < 28) {
       b.panic = 8 + rand() * 4; b.idle = 0;
-      if ((a.x - b.x) * b.tx + (a.z - b.z) * b.tz > 0 && !b.conn) { b.dir = -b.dir as 1 | -1; b.s = b.e.L - b.s; b.side = -b.side as 1 | -1; b.plan = null; }
+      if ((a.x - b.x) * b.tx + (a.z - b.z) * b.tz > 0 && !b.conn) { this.turnAround(b); }
     }
   }
   private removeDebris(d: Debris) { this.physics.world.removeRigidBody(d.body); d.mesh.removeFromParent(); }
@@ -693,7 +693,7 @@ export class Traffic {
     if (!a.conn) {
       let sig = this.signalAt(a.e, a.dir);
       if (sig < 0 && a.plan && a.plan.e.L < 2 * half + 10) { const s2 = this.signalAt(a.plan.e, a.plan.dir); if (s2 === 2) sig = 2; } // light right behind a short link
-      if (a.toLine > -0.5 && sig > 0 && !a.reckless && !chasing && (sig === 2 || a.toLine > Math.max(3, (a.v * a.v) / 10))) { gap = Math.min(gap, a.toLine); onRed = true; }
+      if ((a.toLine > -0.5 || (a.v < 2 && sig === 2)) && sig > 0 && !a.reckless && !chasing && (sig === 2 || a.toLine > Math.max(3, (a.v * a.v) / 10))) { gap = Math.min(gap, a.toLine); onRed = true; }
       else if (a.plan && a.toLine < 14 && !a.reckless && !chasing && this.mustYield(a, sig)) { gap = Math.min(gap, Math.max(0.3, a.toLine)); yieldJ = true; } // (checked up to the moment of entering)
     }
     let vmax = a.vmax;
@@ -793,12 +793,17 @@ export class Traffic {
     }
     a.v = v;
     a.wait = v === 0 && a.idle <= 0 && !a.plan?.cross ? a.wait + dt : 0;
-    if (a.wait > 3 && !a.conn) { a.dir = -a.dir as 1 | -1; a.s = a.e.L - a.s; a.side = -a.side as 1 | -1; a.plan = null; a.wait = 0; } // truly blocked: walk back
+    if (a.wait > 3 && !a.conn) { this.turnAround(a); a.wait = 0; } // truly blocked: walk back
     a.phase += dt * a.v * (a.panic > 0 ? 3.6 : 5.2);
     if (!this.advance(a, a.v * dt)) return false;
     if (!(v === 0 && a.plan?.cross)) this.poseFromState(a, dt);
     else { let dy = Math.atan2(a.tx, a.tz) - a.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy)); a.yaw += dy * Math.min(1, dt * 5); }
     return true;
+  }
+  /** Walk back the other way on the same sidewalk (offsets are relative to the direction of travel). */
+  private turnAround(a: Agent) {
+    a.dir = -a.dir as 1 | -1; a.s = a.e.L - a.s; a.side = -a.side as 1 | -1; a.plan = null;
+    a.off = -a.off; a.nudge = -a.nudge; a.seg = a.dir > 0 ? 0 : a.e.cum.length - 2;
   }
   private stepScript(a: Agent, dt: number) {
     const S = a.script!;
