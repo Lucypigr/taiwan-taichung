@@ -229,7 +229,7 @@ export class Traffic {
       if (e.f & F_MEDIAN && side === (dir > 0 ? -1 : 1)) side = -side as 1 | -1; // no sidewalk next to a planted median
       return e.s > 0 ? side * (e.w / 2 + Math.max(0.55, e.s * 0.55)) : side * Math.min(0.7, e.w * 0.25);
     }
-    if (a.pulled > 0) return (e.f & F_ONEWAY ? e.w / 2 : Math.max(1.3, e.w / 2 - (e.f & F_PARKING ? 2 : 0.3))) - 1.1; // pulled over at the kerb
+    if (a.pulled > 0 || (a.police && a.chase && a.chase.pulled > 0)) return (e.f & F_ONEWAY ? e.w / 2 : Math.max(1.3, e.w / 2 - (e.f & F_PARKING ? 2 : 0.3))) - 1.1; // pulled over at the kerb
     if (e.f & F_ONEWAY) {
       if (a.kind === Kind.Scooter) return e.w / 2 - 0.75;
       const n = Math.max(1, Math.round(e.w / 3.3)), k = Math.min(n - 1, Math.floor(a.lane * n));
@@ -450,9 +450,9 @@ export class Traffic {
     this.recklessT = 70 + rand() * 70;
   }
   private officerWalk(p: Agent, v: Agent) {
-    // officer gets out of the patrol car (driver side = left) and walks to the violator's window, then back
-    const L = (a: Agent, d: number) => [a.x + a.tz * d, a.z - a.tx * d];
-    const from = L(p, 1.4), to = [v.x + v.tz * 1.5 - v.tx * 0.6, v.z - v.tx * 1.5 - v.tz * 0.6];
+    // both cars stand at the kerb: the officer gets out on the kerb side and walks to the violator's window, out of traffic
+    const R = (a: Agent, d: number, back = 0) => [a.x - a.tz * d - a.tx * back, a.z + a.tx * d - a.tz * back];
+    const from = R(p, 1.35), to = R(v, 1.35, 0.6);
     const o = this.newAgent(Kind.Ped, p.e, p.dir, p.s);
     o.officer = true; o.vmax = 1.3; o.v = 1.3; o.idleAt = Infinity; o.x = from[0]; o.z = from[1];
     o.script = { pts: [from, to, to, from], i: 0, hold: 0, holdAt: 2 };
