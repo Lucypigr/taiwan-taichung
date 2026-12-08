@@ -113,7 +113,7 @@ if (ped) {
     const body = ph.world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(sx, 0.75, sz).setLinvel(-npc.tz * 14, 0, npc.tx * 14).setCcdEnabled(true));
     ph.world.createCollider(RAPIER.ColliderDesc.cuboid(0.88, 0.6, 2.1).setDensity(110).setCollisionGroups(0x0001ffff), body);
     body.setRotation({ x: 0, y: Math.sin(Math.atan2(-npc.tz, npc.tx) / 2), z: 0, w: Math.cos(Math.atan2(-npc.tz, npc.tx) / 2) }, true); // its local x = travel direction
-    const crashes0 = t.stats.crashes, wrecks0 = t.wrecks.length;
+    const crashes0 = t.stats.crashes;
     let w = null, v0 = null;
     for (let i = 0; i < 30 * 3; i++) {
       ph.world.step(); ph.world.step();
@@ -122,7 +122,8 @@ if (ped) {
       t.hitters.length = 0;
       if (v.x * v.x + v.z * v.z > 6) t.hitters.push({ x: p.x, z: p.z, tx: fx / fl, tz: fz / fl, vx: v.x, vz: v.z, hl: 2.2, hw: 0.95 });
       t.update(dt, focus);
-      if (!w && t.wrecks.length > wrecks0) { w = t.wrecks[t.wrecks.length - 1]; const lv = w.body.linvel(); v0 = [lv.x, lv.z]; }
+      // the rammer may clip another vehicle on the way in: take the wreck that was spawned where the NPC was
+      if (!w && !t.agents.includes(npc)) { w = t.wrecks.find((q) => { const a = q.body.translation(); return Math.hypot(a.x - npc.x, a.z - npc.z) < 1.5; }) ?? null; if (w) { const lv = w.body.linvel(); v0 = [lv.x, lv.z]; } }
     }
     t.hitters.length = 0;
     ok(t.stats.crashes > crashes0 && w && !t.agents.includes(npc), `rammed NPC car leaves traffic and becomes a physics wreck (${t.stats.crashes - crashes0} crash)`);
