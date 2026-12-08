@@ -14,7 +14,8 @@ import { signalClock, signalState, greenLeft } from './signals';
  * at a green light left turns wait for oncoming traffic. Now and then a reckless driver speeds, weaves and runs red
  * lights; a police car then follows its route with flashing lights, pulls it over and an officer walks up to it.
  * Pedestrians walk the sidewalks, turn corners without crossing, cross at junctions only on the walk phase (or when no
- * car is coming), step aside for each other and sometimes pause. A car hitting a pedestrian breaks them into physics
+ * car is coming), step aside for each other and sometimes pause. Some jog, some walk looking at their phone, and small
+ * groups stand on wide sidewalks chatting before they walk on. A car hitting a pedestrian breaks them into physics
  * pieces. Agents exist only around the player; the nearest get kinematic colliders.
  */
 
@@ -37,6 +38,10 @@ interface Edge {
 interface Curve { p0: number[]; c: number[]; p1: number[]; len: number; pts: number[] }
 interface Plan { e: Edge; dir: 1 | -1; s0: number; off1: number; side: 1 | -1; node: number; curve: Curve; turn: number; cross: boolean; fromE: Edge; fromDir: 1 | -1 }
 interface Script { pts: number[][]; i: number; hold: number; holdAt: number }
+/** a few pedestrians standing together on the sidewalk, talking */
+interface ChatGroup { cx: number; cz: number; seed: number; n: number }
+/** what a pedestrian is doing while walking: an ordinary walk, a jog, or walking while looking at their phone */
+const WALK = 0, JOG = 1, PHONE = 2;
 interface Agent {
   kind: Kind; e: Edge; dir: 1 | -1; s: number; seg: number; lane: number; side: 1 | -1;
   v: number; vmax: number; off: number; nudge: number; nudgeT: number;
@@ -48,12 +53,15 @@ interface Agent {
   pulled: number; weaveT: number; badT: number; lights: boolean; committed: boolean; stuck: number;
   // pedestrians
   idle: number; idleAt: number; panic: number; crossWait: number; script: Script | null; officer: boolean;
+  act: number; chat: number; grp: ChatGroup | null; gi: number;
 }
 
 const SPEED = [7, 7, 8, 11, 12, 14, 16]; // m/s by road rank (residential … trunk)
 const CAR_HALF = 2.2, SC_HALF = 0.95;
 
 const SHIRTS = ['#f2f2f2', '#2b2d31', '#1f3a5f', '#8d939a', '#b8312f', '#d9c9a8', '#8fb3d9', '#e7a3b5', '#4f7a52', '#f0d264', '#ffffff', '#3d4a6b'].map((c) => new THREE.Color(c));
+const JOG_SHIRTS = ['#ff5a3c', '#2fd0c0', '#f4e04d', '#ff7fb0', '#3f8cff', '#9be15d', '#ffffff', '#202226'].map((c) => new THREE.Color(c));
+const JOG_PANTS = ['#16181c', '#23262e', '#3a3f4a'].map((c) => new THREE.Color(c));
 const PANTS = ['#2f3d55', '#1d1f22', '#bfa982', '#5b5f66', '#3a4f70', '#e8e4da'].map((c) => new THREE.Color(c));
 const HELMETS = ['#f4f4f4', '#d6332f', '#2659a8', '#f2c230', '#1e1e1e', '#e88fb0', '#7fb3d5'].map((c) => new THREE.Color(c));
 const CARS = ['#f2f2f2', '#f2f2f2', '#f2f2f2', '#c9ccd0', '#9aa0a6', '#3a3d42', '#1f2124', '#e9e6df', '#7d2a2a', '#26466d', '#f2c230'].map((c) => new THREE.Color(c)); // #f2c230 = taxi
@@ -65,7 +73,13 @@ function geos() {
   const white = col('#ffffff'), skin = col('#e2b892'), hair = col('#1d1a18'), pants = col('#2b3140'), shoe = col('#262626'), blue = col('#1f4fb8');
   // pedestrian: torso (tinted shirt), head (fixed), one arm pivoted at the shoulder and one leg at the hip (2 instances each)
   const pedShirt = new GeoBuilder(); pedShirt.box(0, 1.17, 0, 0.21, 0.3, 0.12, 0, white);
-  const pedHead = new GeoBuilder(); pedHead.box(0, 1.62, 0, 0.12, 0.14, 0.12, 0, skin); pedHead.box(0, 1.77, -0.01, 0.13, 0.05, 0.13, 0, hair);
+  // head pivots at the neck (y 1.48) so it can look down at a phone or nod
+  const pedHead = new GeoBuilder(); pedHead.box(0, 0.14, 0, 0.12, 0.14, 0.12, 0, skin); pedHead.box(0, 0.29, -0.01, 0.13, 0.05, 0.13, 0, hair);
+  pedHead.box(0, 0.17, -0.115, 0.13, 0.1, 0.02, 0, hair); // hair at the back, eyes in front: you can tell which way someone faces
+  pedHead.box(-0.048, 0.16, 0.121, 0.02, 0.017, 0.004, 0, col('#1a1716')); pedHead.box(0.048, 0.16, 0.121, 0.02, 0.017, 0.004, 0, col('#1a1716'));
+  // phone held in the hand: dark body, screen on the -z face (toward the holder once tilted up)
+  const phone = new GeoBuilder(); phone.box(0, 0, 0, 0.045, 0.09, 0.008, 0, col('#151517')); // a little oversized so it reads at a distance
+  const phoneScr = new GeoBuilder(); phoneScr.box(0, 0.005, -0.0085, 0.039, 0.076, 0.001, 0, col('#bfe3ff'));
   const arm = new GeoBuilder(); arm.box(0, -0.25, 0, 0.06, 0.25, 0.07, 0, white); arm.box(0, -0.54, 0, 0.05, 0.05, 0.05, 0, skin.clone().multiplyScalar(1));
   const leg = new GeoBuilder(); leg.box(0, -0.42, 0, 0.085, 0.42, 0.1, 0, white); leg.box(0, -0.84, 0.04, 0.085, 0.04, 0.14, 0, shoe);
   // scooter rider, sitting (+z forward): shirt (tinted), helmet (tinted), face/hands/legs (fixed)
@@ -83,7 +97,7 @@ function geos() {
   stripe.box(0, 1.6, -0.2, 0.62, 0.05, 0.14, 0, col('#2a2a2a'));
   const lbRed = new GeoBuilder(); lbRed.box(-0.3, 1.7, -0.2, 0.28, 0.07, 0.12, 0, white);
   const lbBlue = new GeoBuilder(); lbBlue.box(0.3, 1.7, -0.2, 0.28, 0.07, 0.12, 0, white);
-  return { pedShirt: pedShirt.build(), pedHead: pedHead.build(), arm: arm.build(), leg: leg.build(), rShirt: rShirt.build(), rHelmet: rHelmet.build(), rFixed: rFixed.build(), stripe: stripe.build(), lbRed: lbRed.build(), lbBlue: lbBlue.build() };
+  return { pedShirt: pedShirt.build(), pedHead: pedHead.build(), phone: phone.build(), phoneScr: phoneScr.build(), arm: arm.build(), leg: leg.build(), rShirt: rShirt.build(), rHelmet: rHelmet.build(), rFixed: rFixed.build(), stripe: stripe.build(), lbRed: lbRed.build(), lbBlue: lbBlue.build() };
 }
 
 function makeEdge(n: NetEdge): Edge {
@@ -140,9 +154,9 @@ export class Traffic {
   private byChunk = new Map<string, Edge[]>();
   private seen = new Set<string>();
   private group = new THREE.Group();
-  private meshes: Record<'car' | 'scooter' | 'rShirt' | 'rHelmet' | 'rFixed' | 'pedShirt' | 'pedHead' | 'arm' | 'leg' | 'stripe' | 'lbRed' | 'lbBlue', THREE.InstancedMesh>;
+  private meshes: Record<'car' | 'scooter' | 'rShirt' | 'rHelmet' | 'rFixed' | 'pedShirt' | 'pedHead' | 'arm' | 'leg' | 'phone' | 'phoneScr' | 'stripe' | 'lbRed' | 'lbBlue', THREE.InstancedMesh>;
   private age = 0; private scanT = 0; private nextId = 1; private recklessT = 40 + rand() * 40;
-  private o = new THREE.Object3D();
+  private o = new THREE.Object3D(); private hand = new THREE.Vector3();
   private target: Record<Kind, number>;
   private pools: { body: RAPIER.RigidBody; col: RAPIER.Collider; agent: Agent | null; kind: Kind }[] = [];
   private inJunction = new Map<number, Agent[]>();
@@ -160,7 +174,7 @@ export class Traffic {
   constructor(scene: THREE.Scene, private chunks: Pick<ChunkManager, 'chunks' | 'chunkSize' | 'halfSize'>, private physics: Physics, opts: { cars: number; scooters: number; peds: number }) {
     this.target = { [Kind.Car]: opts.cars, [Kind.Scooter]: opts.scooters, [Kind.Ped]: opts.peds } as Record<Kind, number>;
     const g = (this.g = geos()), pg = (this.pg = propGeos()), mat = new THREE.MeshLambertMaterial({ vertexColors: true }), glow = new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false });
-    const nP = opts.peds + 4, nC = opts.cars + 2;
+    const nP = opts.peds + 4, nC = opts.cars + 2; // peds: + a chat group spilling over the target, + an officer
     const mk = (geo: THREE.BufferGeometry, n: number, m0: THREE.Material = mat, shadow = true) => {
       const m = new THREE.InstancedMesh(geo, m0, Math.max(1, n));
       m.count = 0; m.frustumCulled = false; m.castShadow = shadow; m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -169,6 +183,7 @@ export class Traffic {
     this.meshes = {
       car: mk(pg.car, nC), scooter: mk(pg.scooter, opts.scooters), rShirt: mk(g.rShirt, opts.scooters), rHelmet: mk(g.rHelmet, opts.scooters), rFixed: mk(g.rFixed, opts.scooters),
       pedShirt: mk(g.pedShirt, nP), pedHead: mk(g.pedHead, nP), arm: mk(g.arm, nP * 2), leg: mk(g.leg, nP * 2),
+      phone: mk(g.phone, nP, mat, false), phoneScr: mk(g.phoneScr, nP, glow, false),
       stripe: mk(g.stripe, 2, mat, false), lbRed: mk(g.lbRed, 2, glow, false), lbBlue: mk(g.lbBlue, 2, glow, false),
     };
     this.group.name = 'traffic';
@@ -389,13 +404,15 @@ export class Traffic {
       scale: 0.93 + rand() * 0.12, phase: rand() * 6.3, wait: 0, id: this.nextId++, sig: false, ghost: 0,
       reckless: false, police: false, chase: null, route: [], trail: [], pulled: 0, weaveT: 0, badT: 0, lights: false, committed: false, stuck: 0,
       idle: 0, idleAt: rand() < 0.12 ? rand() * e.L : Infinity, panic: 0, crossWait: 0, script: null, officer: false,
+      act: WALK, chat: 0, grp: null, gi: 0,
     };
   }
   private place(a: Agent) {
     const p = this.pose(a, a.e, a.dir, a.s, a.off, [0, 0, 0, 0]);
     a.x = p[0]; a.z = p[1]; a.tx = p[2]; a.tz = p[3]; a.yaw = Math.atan2(a.tx, a.tz);
   }
-  private spawn(kind: Kind, fx: number, fz: number, rMin: number, rMax: number) {
+  /** Spawn one agent (a pedestrian may bring company for a chat); returns how many were added, at most room. */
+  private spawn(kind: Kind, fx: number, fz: number, rMin: number, rMax: number, room = 1) {
     const keys: string[] = [];
     for (const [key, list] of this.byChunk) {
       if (!list.length || !this.chunks.chunks.has(key)) continue;
@@ -403,7 +420,7 @@ export class Traffic {
       const d = Math.hypot(-h + (cx + 0.5) * cs - fx, -h + (cz + 0.5) * cs - fz);
       if (d < rMax + cs && d > rMin - cs) keys.push(key);
     }
-    if (!keys.length) return false;
+    if (!keys.length) return 0;
     const tmp = [0, 0, 0, 0];
     for (let tries = 0; tries < 12; tries++) {
       const list = this.byChunk.get(keys[(rand() * keys.length) | 0])!, e = list[(rand() * list.length) | 0];
@@ -423,9 +440,35 @@ export class Traffic {
       a.vmax = kind === Kind.Ped ? 1.05 + rand() * 0.5 : SPEED[Math.min(6, e.k)] * (kind === Kind.Scooter ? 0.85 : 1) * (0.85 + rand() * 0.25);
       a.v = kind === Kind.Ped ? a.vmax : a.vmax * 0.7;
       this.agents.push(a);
-      return true;
+      if (kind === Kind.Ped) {
+        const r = rand();
+        if (r < 0.12) { a.act = JOG; a.vmax = a.v = 2.5 + rand() * 0.9; a.idleAt = Infinity; } // jogger
+        else if (r < 0.34) { a.act = PHONE; a.vmax = a.v = 0.8 + rand() * 0.3; if (rand() < 0.35) a.idleAt = a.s + rand() * (t1 - a.s); } // eyes on the phone, sometimes stops to type
+        else if (r < 0.5 && room > 1) return 1 + this.chatGroup(a, t0, t1, room - 1);
+      }
+      return 1;
     }
-    return false;
+    return 0;
+  }
+  /** A few people standing together on a wide sidewalk, talking, before they walk on (or part ways). */
+  private chatGroup(a: Agent, t0: number, t1: number, room: number) {
+    const e = a.e;
+    if (!(e.s >= 2.5 || (e.s === 0 && !(e.f & F_CAR) && e.w >= 3))) return 0;
+    const n = Math.min(room, rand() < 0.6 ? 1 : 2), out = Math.sign(a.off) || 1, T = 12 + rand() * 18;
+    const slots = [[0.95, 0], [0.48, out * 0.65]], members = [a], tmp = [0, 0, 0, 0];
+    for (let j = 0; j < n; j++) {
+      const s = a.s + slots[j][0]; if (s > t1 - 0.5 || s < t0) continue;
+      this.pose(a, e, a.dir, s, a.off + slots[j][1], tmp);
+      if (this.agents.some((b) => b.kind === Kind.Ped && b !== a && Math.hypot(b.x - tmp[0], b.z - tmp[1]) < 0.7)) continue;
+      const b = this.newAgent(Kind.Ped, e, a.dir, s);
+      b.side = a.side; b.nudge = slots[j][1]; b.off = a.off + b.nudge; b.vmax = 1.0 + rand() * 0.4; b.idleAt = Infinity;
+      this.place(b); this.agents.push(b); members.push(b);
+    }
+    if (members.length < 2) return 0;
+    const g: ChatGroup = { cx: 0, cz: 0, seed: rand() * 10, n: members.length };
+    for (const m of members) { g.cx += m.x / g.n; g.cz += m.z / g.n; }
+    members.forEach((m, i) => { m.grp = g; m.gi = i; m.chat = T + rand() * 2; m.nudgeT = m.chat; m.v = 0; m.idleAt = Infinity; m.yaw = Math.atan2(g.cx - m.x, g.cz - m.z); });
+    return members.length - 1;
   }
 
   // ---------------- reckless drivers + police ----------------
@@ -471,7 +514,7 @@ export class Traffic {
   private box(w: number, h: number, d: number) { const k = `${w},${h},${d}`; let g = this.boxGeos.get(k); if (!g) this.boxGeos.set(k, (g = new THREE.BoxGeometry(w, h, d))); return g; }
   private mat(c: THREE.Color) { const k = c.getHexString(); let m = this.boxMats.get(k); if (!m) this.boxMats.set(k, (m = new THREE.MeshLambertMaterial({ color: c }))); return m; }
   private shatter(a: Agent, h: { vx: number; vz: number }) {
-    const shirt = a.officer ? OFFICER : SHIRTS[a.color % SHIRTS.length], pants = a.officer ? OFFICER_PANTS : PANTS[a.color2 % PANTS.length], s = a.scale;
+    const shirt = this.shirtOf(a), pants = a.officer ? OFFICER_PANTS : a.act === JOG ? JOG_PANTS[a.color2 % JOG_PANTS.length] : PANTS[a.color2 % PANTS.length], s = a.scale;
     const c = Math.cos(a.yaw), sn = Math.sin(a.yaw);
     // head, chest, belly, two arms, two thighs, two shins: blocks flying with the car's momentum
     const parts: [number, number, number, number, number, number, THREE.Color][] = [
@@ -494,7 +537,7 @@ export class Traffic {
     this.stats.shattered++;
     // everyone nearby runs away from the crash
     for (const b of this.agents) if (b.kind === Kind.Ped && !b.officer && Math.hypot(b.x - a.x, b.z - a.z) < 28) {
-      b.panic = 8 + rand() * 4; b.idle = 0;
+      b.panic = 8 + rand() * 4; b.idle = 0; b.chat = 0; b.grp = null;
       if ((a.x - b.x) * b.tx + (a.z - b.z) * b.tz > 0 && !b.conn) { this.turnAround(b); }
     }
   }
@@ -558,7 +601,7 @@ export class Traffic {
     while (this.wrecks.length > 14) this.removeWreck(this.wrecks[0]);
     if (a.police && a.chase) this.endChase(a);
     for (const p of this.agents) if (p.police && p.chase === a) { this.say('💥 違規車輛撞車，警方到場處理', a.x, a.z); this.endChase(p); }
-    for (const b of this.agents) if (b.kind === Kind.Ped && !b.officer && Math.hypot(b.x - a.x, b.z - a.z) < 25) b.panic = 6 + rand() * 4;
+    for (const b of this.agents) if (b.kind === Kind.Ped && !b.officer && Math.hypot(b.x - a.x, b.z - a.z) < 25) { b.panic = 6 + rand() * 4; b.idle = 0; b.chat = 0; b.grp = null; }
   }
   /** Vehicles about to hit each other (or be hit by the player's car or a wreck) become physics bodies before the contact. */
   private crashes() {
@@ -596,7 +639,7 @@ export class Traffic {
     const R = { [Kind.Car]: [warm ? 15 : 110, 300], [Kind.Scooter]: [warm ? 15 : 110, 300], [Kind.Ped]: [warm ? 6 : 55, 170] } as Record<Kind, number[]>;
     const counts = this.counts;
     for (const kind of [Kind.Car, Kind.Scooter, Kind.Ped]) {
-      for (let n = 0; n < (warm ? 12 : 2) && counts[kind] < this.target[kind]; n++) { if (!this.spawn(kind, fx, fz, R[kind][0], R[kind][1])) break; counts[kind]++; }
+      for (let n = 0; n < (warm ? 12 : 2) && counts[kind] < this.target[kind]; n++) { const k = this.spawn(kind, fx, fz, R[kind][0], R[kind][1], this.target[kind] - counts[kind] + (kind === Kind.Ped ? 2 : 0)); if (!k) break; counts[kind] += k; }
     }
     if (!warm && (this.recklessT -= dt) <= 0 && !this.agents.some((a) => a.reckless || (a.police && a.chase))) { this.pickReckless(fx, fz); this.recklessT = 30; }
     // who is in / heading into which junction
@@ -636,7 +679,7 @@ export class Traffic {
         const c = a.conn; c.t += step; step = 0;
         if (c.t >= c.curve.len) {
           step = c.t - c.curve.len; a.e = c.e; a.dir = c.dir; a.s = c.s0; a.seg = c.dir > 0 ? 0 : c.e.cum.length - 2; a.conn = null; a.plan = null;
-          if (a.kind === Kind.Ped) { a.side = c.side; a.idleAt = rand() < 0.1 ? a.s + rand() * a.e.L : Infinity; }
+          if (a.kind === Kind.Ped) { a.side = c.side; a.idleAt = a.act !== JOG && rand() < (a.act === PHONE ? 0.3 : 0.1) ? a.s + rand() * a.e.L : Infinity; }
           if (a.reckless) { a.trail.push({ e: a.e, dir: a.dir }); if (a.trail.length > 30) a.trail.shift(); for (const p of this.agents) if (p.police && p.chase === a) p.route.push({ e: a.e, dir: a.dir }); }
         }
       } else {
@@ -770,6 +813,13 @@ export class Traffic {
 
   private stepPed(a: Agent, dt: number) {
     if (a.script) return this.stepScript(a, dt);
+    if (a.chat > 0 && a.grp) { // standing in a group, turned toward the others
+      a.v = 0; a.wait = 0;
+      if ((a.chat -= dt) <= 0) { a.grp = null; a.nudge = 0; a.nudgeT = 0; if (a.gi > 0 && rand() < 0.4) this.turnAround(a); } // done: walk on, or part ways
+      const yaw = a.yaw; this.poseFromState(a, dt); a.yaw = yaw;
+      if (a.grp) { let dy = Math.atan2(a.grp.cx - a.x, a.grp.cz - a.z) - a.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy)); a.yaw += dy * Math.min(1, dt * 4); }
+      return true;
+    }
     let v = a.panic > 0 ? 3.3 : a.vmax;
     if (a.panic > 0) a.panic -= dt;
     if (a.nudgeT > 0 && (a.nudgeT -= dt) <= 0) a.nudge = 0;
@@ -791,8 +841,11 @@ export class Traffic {
       const dx = b.x - a.x, dz = b.z - a.z; if (Math.abs(dx) > 2.5 || Math.abs(dz) > 2.5) continue;
       const along = dx * a.tx + dz * a.tz, lat = dx * a.tz - dz * a.tx; // lat > 0: b is on our left
       if (along <= 0 || along > 1.8 || Math.abs(lat) > 0.6) continue;
-      if (b.tx * a.tx + b.tz * a.tz > 0.5) v = Math.min(v, b.v + (along < 0.9 ? -0.3 : 0));
-      else if (!a.conn) { a.nudge = lat > 0 ? 0.55 : -0.55; a.nudgeT = 1.5; }
+      const ahead = b.tx * a.tx + b.tz * a.tz > 0.5, standing = b.v < 0.1 && !(b.plan?.cross && b.crossWait > 0);
+      if (!a.conn && (!ahead || standing || (a.act === JOG && b.v < a.vmax - 0.5))) { // oncoming, standing about, or a jogger overtaking: step around
+        const d = b.grp ? 1.3 : standing ? 0.8 : 0.55; a.nudge = lat > 0 ? d : -d; a.nudgeT = 1.5;
+        if (along < 0.7) v = Math.min(v, ahead ? b.v + 0.3 : v);
+      } else if (ahead) v = Math.min(v, b.v + (along < 0.9 ? -0.3 : 0));
     }
     for (const o of this.obsAll) {
       const dx = o.x - a.x, dz = o.z - a.z, along = dx * a.tx + dz * a.tz, lat = dx * a.tz - dz * a.tx;
@@ -800,10 +853,10 @@ export class Traffic {
       if (!a.conn) { a.nudge = lat > 0 ? o.r + 0.7 : -(o.r + 0.7); a.nudgeT = 2; }
       if (along < 0.9) v = 0;
     }
-    a.v = v;
+    a.v = v = Math.max(0, v);
     a.wait = v === 0 && a.idle <= 0 && !a.plan?.cross ? a.wait + dt : 0;
     if (a.wait > 3 && !a.conn) { this.turnAround(a); a.wait = 0; } // truly blocked: walk back
-    a.phase += dt * a.v * (a.panic > 0 ? 3.6 : 5.2);
+    a.phase += dt * (a.panic > 0 ? a.v * 3.6 : a.act === JOG ? (a.v < 0.1 ? 7 : a.v * 3) : a.v * 5.2); // joggers keep running on the spot at the kerb
     if (!this.advance(a, a.v * dt)) return false;
     if (!(v === 0 && a.plan?.cross)) this.poseFromState(a, dt);
     else { let dy = Math.atan2(a.tx, a.tz) - a.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy)); a.yaw += dy * Math.min(1, dt * 5); }
@@ -828,7 +881,7 @@ export class Traffic {
 
   private render() {
     const o = this.o, M = this.meshes, flash = Math.floor(signalClock.t * 5) % 2 === 0;
-    const n = { car: 0, scooter: 0, ped: 0, police: 0 };
+    const n = { car: 0, scooter: 0, ped: 0, police: 0, phone: 0 };
     const set = (m: THREE.InstancedMesh, i: number, c?: THREE.Color) => { o.updateMatrix(); m.setMatrixAt(i, o.matrix); if (c) m.setColorAt(i, c); };
     for (const a of this.agents) {
       o.rotation.set(0, a.yaw, 0, 'YXZ'); o.scale.setScalar(1); o.position.set(a.x, 0, a.z);
@@ -842,26 +895,70 @@ export class Traffic {
         const i = n.scooter++;
         set(M.scooter, i, SCOOTERS[a.color % SCOOTERS.length]);
         set(M.rShirt, i, SHIRTS[a.color2 % SHIRTS.length]); set(M.rHelmet, i, HELMETS[a.color % HELMETS.length]); set(M.rFixed, i);
-      } else {
-        const i = n.ped++, amp = a.panic > 0 ? 0.9 : 0.55, sw = Math.sin(a.phase) * amp * Math.min(1, a.v);
-        const bob = Math.abs(Math.cos(a.phase)) * 0.04 * a.scale * Math.min(1, a.v);
-        o.scale.setScalar(a.scale); o.position.y = bob;
-        set(M.pedShirt, i, a.officer ? OFFICER : SHIRTS[a.color % SHIRTS.length]); set(M.pedHead, i);
-        const c = Math.cos(a.yaw), s = Math.sin(a.yaw), lean = a.panic > 0 ? 0.18 : 0;
-        for (const k of [-1, 1]) {
-          const lx = k * 0.11 * a.scale, ax = k * 0.28 * a.scale;
-          o.position.set(a.x + lx * c, 0.87 * a.scale + bob, a.z - lx * s); o.rotation.set(k * sw, a.yaw, 0, 'YXZ');
-          set(M.leg, i * 2 + (k > 0 ? 1 : 0), a.officer ? OFFICER_PANTS : PANTS[a.color2 % PANTS.length]);
-          o.position.set(a.x + ax * c, 1.44 * a.scale + bob, a.z - ax * s); o.rotation.set(-k * sw * 0.8 - lean, a.yaw, 0, 'YXZ');
-          set(M.arm, i * 2 + (k > 0 ? 1 : 0), a.officer ? OFFICER : SHIRTS[a.color % SHIRTS.length]);
-        }
-      }
+      } else this.renderPed(a, n);
     }
     M.car.count = n.car; M.scooter.count = M.rShirt.count = M.rHelmet.count = M.rFixed.count = n.scooter;
-    M.pedShirt.count = M.pedHead.count = n.ped; M.leg.count = M.arm.count = n.ped * 2;
+    M.pedShirt.count = M.pedHead.count = n.ped; M.leg.count = M.arm.count = n.ped * 2; M.phone.count = M.phoneScr.count = n.phone;
     M.stripe.count = M.lbRed.count = M.lbBlue.count = n.police;
     for (const m of Object.values(M)) { m.instanceMatrix.needsUpdate = true; if (m.instanceColor) m.instanceColor.needsUpdate = true; }
   }
+
+  /**
+   * One pedestrian: legs swing from the hips; the upper body (torso, head, arms) leans forward from the hips when running.
+   * Walkers swing their arms, joggers pump them bent forward, phone users hold the phone at chest height with the head
+   * down, and people in a chat group face each other: the one talking gestures, the others nod or fold their arms.
+   */
+  private renderPed(a: Agent, n: { ped: number; phone: number }) {
+    const o = this.o, M = this.meshes, sc = a.scale, t = this.age, i = n.ped++;
+    const set = (m: THREE.InstancedMesh, j: number, c?: THREE.Color) => { o.updateMatrix(); m.setMatrixAt(j, o.matrix); if (c) m.setColorAt(j, c); };
+    const panic = a.panic > 0, jog = !panic && a.act === JOG, still = a.v < 0.1;
+    const chat = !panic && a.chat > 0 && a.grp ? a.grp : null;
+    const phone = !panic && !chat && !a.officer && (a.act === PHONE || (a.idle > 0 && a.id % 2 === 0)); // some who stop take out their phone
+    const talking = chat ? Math.floor(t / 2.8 + chat.seed) % chat.n === a.gi : false;
+    const f = jog ? (still ? 0.35 : 1) : Math.min(1, a.v);
+    const sw = Math.sin(a.phase) * (panic ? 0.9 : jog ? 0.95 : phone ? 0.42 : 0.55) * f;
+    const bob = Math.abs(Math.cos(a.phase)) * (jog ? 0.075 : 0.04) * sc * f;
+    const lean = panic ? 0.12 : jog ? (still ? 0.03 : 0.13) : phone ? 0.05 : 0;
+    const c = Math.cos(a.yaw), s = Math.sin(a.yaw), hip = 0.87 * sc + bob, cl = Math.cos(lean), sl = Math.sin(lean);
+    const shirt = this.shirtOf(a), pants = a.officer ? OFFICER_PANTS : jog ? JOG_PANTS[a.color2 % JOG_PANTS.length] : PANTS[a.color2 % PANTS.length];
+    /** world position of a point on the (leaning) upper body: lx to the side, ly height above the feet */
+    const up = (lx: number, ly: number) => { const h = (ly - 0.87) * sc, x = lx * sc, fz = h * sl; o.position.set(a.x + x * c + fz * s, hip + h * cl, a.z - x * s + fz * c); };
+    o.scale.setScalar(sc);
+    // torso: built standing on the feet, so rotate it about the hip
+    o.position.set(a.x - 0.87 * sc * sl * s, hip - 0.87 * sc * cl, a.z - 0.87 * sc * sl * c); o.rotation.set(lean, a.yaw, 0, 'YXZ');
+    set(M.pedShirt, i, shirt);
+    // head: looks down at the phone, nods along in a chat, glances around now and then while walking
+    const ph = a.id * 1.7;
+    let hp = 0, hy = 0;
+    if (phone) hp = 0.42;
+    else if (chat) { hp = talking ? 0.05 * Math.sin(t * 5 + ph) : 0.1 * Math.max(0, Math.sin(t * 2.1 + ph)); hy = 0.22 * Math.sin(t * 0.6 + ph); }
+    else if (!jog && !panic) hy = 0.35 * Math.max(0, Math.sin(t * 0.35 + ph) - 0.7) * (a.id % 2 ? 1 : -1) / 0.3;
+    up(0, 1.48); o.rotation.set(lean + hp, a.yaw + hy, 0, 'YXZ'); set(M.pedHead, i);
+    for (const k of [-1, 1]) {
+      const j = i * 2 + (k > 0 ? 1 : 0), lx = k * 0.11 * sc;
+      o.position.set(a.x + lx * c, hip, a.z - lx * s); o.rotation.set(k * sw, a.yaw, 0, 'YXZ');
+      set(M.leg, j, pants);
+      // arm pitch (negative = hand forward) and roll (inward toward the chest)
+      let p = -k * sw * 0.8, r = 0;
+      if (panic) p -= 0.18;
+      else if (jog) { p = -0.55 - k * sw * 0.75; r = -k * 0.12; }
+      else if (phone && k > 0) { p = -0.85 + 0.03 * Math.sin(t * 9 + ph); r = -0.42; }
+      else if (phone) p = -k * sw * 0.5;
+      else if (chat) {
+        if (talking && k > 0) { p = -0.55 + 0.28 * Math.sin(t * 4.3 + ph); r = -0.25 + 0.15 * Math.sin(t * 3.1 + ph); }
+        else if (!talking && a.id % 3 === 0) { p = -0.62; r = -k * 0.55; } // arms folded
+        else p = -0.05 + 0.03 * Math.sin(t * 1.3 + ph + k);
+      }
+      up(k * 0.28, 1.44); o.rotation.set(p, a.yaw, r, 'YXZ');
+      set(M.arm, j, shirt);
+      if (phone && k > 0) { // the phone sits in that hand, screen tilted up toward the face
+        this.hand.set(0, -0.6, 0.05).applyMatrix4(o.matrix);
+        o.position.copy(this.hand); o.rotation.set(0.95, a.yaw, 0, 'YXZ');
+        set(M.phone, n.phone); set(M.phoneScr, n.phone); n.phone++;
+      }
+    }
+  }
+  private shirtOf(a: Agent) { return a.officer ? OFFICER : a.act === JOG ? JOG_SHIRTS[a.color % JOG_SHIRTS.length] : SHIRTS[a.color % SHIRTS.length]; }
 
   private colliders(fx: number, fz: number) {
     const near = this.agents.filter((a) => Math.abs(a.x - fx) < 45 && Math.abs(a.z - fz) < 45)
