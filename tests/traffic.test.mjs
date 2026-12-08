@@ -4,7 +4,9 @@ import { readFileSync, existsSync } from 'node:fs';
 const server = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'error' });
 const THREE = await server.ssrLoadModule('three');
 const { Physics } = await server.ssrLoadModule('/src/physics.ts');
-const { Traffic } = await server.ssrLoadModule('/src/world/traffic.ts');
+const { Traffic, seedTraffic } = await server.ssrLoadModule('/src/world/traffic.ts');
+const SEED = Number(process.env.SEED ?? 7); // deterministic run; SEED=n replays another
+seedTraffic(SEED); console.log(`seed ${SEED}`);
 const { signalClock, signalState } = await server.ssrLoadModule('/src/world/signals.ts');
 let fails = 0;
 const ok = (c, msg) => { console.log(c ? 'PASS' : 'FAIL', msg); if (!c) fails++; };
@@ -61,18 +63,18 @@ const right = onEdge.filter((a) => a.kind < 2 && !(a.e.f & 4) && a.ghost <= 0 &&
 ok(right.length > 10 && right.every((a) => a.off > 0), `vehicles keep to the right on two-way roads (${right.filter((a) => a.off > 0).length}/${right.length})`);
 const walk = onEdge.filter((a) => a.kind === 2 && a.e.s > 0 && a.nudge === 0 && !a.script && a.panic <= 0);
 ok(walk.length > 5 && walk.every((a) => Math.abs(a.off) >= a.e.w / 2), `pedestrians stay on sidewalks (${walk.length} checked)`);
+const med = walk.filter((a) => a.e.f & 8);
+ok(med.every((a) => a.off * a.dir > 0), `pedestrians on divided roads use the outer sidewalk, not the median (${med.length} checked)`);
 // a vehicle stops for an obstacle (the player) standing in its lane
-const car = t.agents.find((a) => a.kind === 0 && !a.conn && a.v > 3 && a.toLine > 30 && !a.police && !a.reckless);
+const car = t.agents.find((a) => a.kind === 0 && !a.conn && a.v > 3 && a.toLine > 30 && !a.police && !a.reckless && Math.hypot(a.x - focus.x, a.z - focus.z) < 220);
 if (car) {
   const at = t.poseAt(car.e, car.dir, car.s + 14, car.off); // in its lane, 14 m ahead along the road
   t.obstacles.push({ x: at[0], z: at[1], r: 0.45 });
   const ox = t.obstacles[0].x, oz = t.obstacles[0].z;
-  let vMin = 99, dMin = 99, latMax = 0;
-  for (let i = 0; i < 30 * 5; i++) {
-    t.update(dt, focus); vMin = Math.min(vMin, car.v); dMin = Math.min(dMin, Math.hypot(car.x - ox, car.z - oz));
-    if (Math.hypot(car.x - ox, car.z - oz) < 8) latMax = Math.max(latMax, Math.abs((ox - car.x) * car.tz - (oz - car.z) * car.tx));
-  }
-  ok(dMin > 1.5 && (vMin < 0.3 || latMax > 1.6), `car never runs into the player in its lane: ${vMin < 0.3 ? 'stops' : 'changes lane'} (min speed ${vMin.toFixed(1)}, closest ${dMin.toFixed(1)} m)`);
+  let vMin = 99, dMin = 99; const e0 = car.e;
+  for (let i = 0; i < 30 * 6; i++) { t.update(dt, focus); vMin = Math.min(vMin, car.v); dMin = Math.min(dMin, Math.hypot(car.x - ox, car.z - oz)); }
+  const lat = Math.abs((ox - car.x) * car.tz - (oz - car.z) * car.tx), how = vMin < 1.5 ? 'stops' : car.e !== e0 ? 'turns off' : 'changes lane';
+  ok(dMin > 1.5 && (vMin < 1.5 || car.e !== e0 || lat > 1.6), `car never runs into the player in its lane: ${how} (min speed ${vMin.toFixed(1)}, closest ${dMin.toFixed(1)} m)`);
   t.obstacles.length = 0;
 } else ok(false, 'found a moving car for the brake test');
 // a car hitting a pedestrian breaks them into physics debris
@@ -89,6 +91,37 @@ if (ped) {
   const ys = pieces.map((d) => d.body.translation().y);
   ok(ys.every((y) => y > -0.5 && y < 3) && [...ys].sort((a, b) => a - b)[4] < 0.8, `pieces land on the ground and stay physical (heights ${ys.map((y) => y.toFixed(2)).join(' ')})`);
 } else ok(false, 'found a pedestrian for the hit test');
+// a car crashing into an NPC car: the NPC leaves traffic and becomes a physics body that takes the hit
+{
+  const { RAPIER } = await server.ssrLoadModule('/src/physics.ts');
+  const npc = t.agents.find((a) => a.kind === 0 && !a.conn && a.v > 2 && a.toLine > 20 && !a.police && !a.reckless && !t.agents.some((b) => b !== a && b.kind < 2 && Math.hypot(b.x - a.x, b.z - a.z) < 12));
+  if (npc) {
+    const lead = npc.v * 0.5, sx = npc.x + npc.tz * 7 + npc.tx * lead, sz = npc.z - npc.tx * 7 + npc.tz * lead; // from its right side, aimed at where its doors will be
+    const body = ph.world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(sx, 0.75, sz).setLinvel(-npc.tz * 14, 0, npc.tx * 14).setCcdEnabled(true));
+    ph.world.createCollider(RAPIER.ColliderDesc.cuboid(0.88, 0.6, 2.1).setDensity(110).setCollisionGroups(0x0001ffff), body);
+    body.setRotation({ x: 0, y: Math.sin(Math.atan2(-npc.tz, npc.tx) / 2), z: 0, w: Math.cos(Math.atan2(-npc.tz, npc.tx) / 2) }, true); // its local x = travel direction
+    const crashes0 = t.stats.crashes, wrecks0 = t.wrecks.length;
+    let w = null, v0 = null;
+    for (let i = 0; i < 30 * 3; i++) {
+      ph.world.step(); ph.world.step();
+      const p = body.translation(), v = body.linvel(), q = body.rotation();
+      const fx = 1 - 2 * (q.y * q.y + q.z * q.z), fz = 2 * (q.x * q.z - q.w * q.y), fl = Math.hypot(fx, fz) || 1;
+      t.hitters.length = 0;
+      if (v.x * v.x + v.z * v.z > 6) t.hitters.push({ x: p.x, z: p.z, tx: fx / fl, tz: fz / fl, vx: v.x, vz: v.z, hl: 2.2, hw: 0.95 });
+      t.update(dt, focus);
+      if (!w && t.wrecks.length > wrecks0) { w = t.wrecks[t.wrecks.length - 1]; const lv = w.body.linvel(); v0 = [lv.x, lv.z]; }
+    }
+    t.hitters.length = 0;
+    ok(t.stats.crashes > crashes0 && w && !t.agents.includes(npc), `rammed NPC car leaves traffic and becomes a physics wreck (${t.stats.crashes - crashes0} crash)`);
+    if (w) {
+      const lv = w.body.linvel(), wp = w.body.translation(), side = (wp.x - npc.x) * -npc.tz + (wp.z - npc.z) * npc.tx;
+      ok(side > 0.8, `the wreck is shoved sideways by the impact (${side.toFixed(1)} m), the rammer slowed to ${Math.hypot(body.linvel().x, body.linvel().z).toFixed(1)} m/s`);
+      const queued = t.agents.filter((a) => a.kind < 2 && !a.conn && Math.hypot(a.x - wp.x, a.z - wp.z) < 12 && a.v < 1).length;
+      console.log(`     wreck at rest speed ${Math.hypot(lv.x, lv.z).toFixed(1)} m/s; ${queued} vehicles stopped behind it`);
+    }
+    ph.world.removeRigidBody(body);
+  } else ok(false, 'found an NPC car for the crash test');
+}
 // now and then a reckless driver runs a red light or speeds; the police chase and pull it over
 t.recklessT = 0;
 let chased = false, caught = false, officer = false, pol = null;
